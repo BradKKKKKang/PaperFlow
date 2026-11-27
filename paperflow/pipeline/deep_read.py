@@ -70,7 +70,7 @@ class DeepReader:
                 use_heavy_model=use_heavy_model,
             )
 
-            # 3. Persist bundle locally (ready for 30TB Drive mirror)
+            # 3. Persist bundle locally (in ./data/archive)
             item = item.model_copy(
                 update={
                     "tier2_status": "done",

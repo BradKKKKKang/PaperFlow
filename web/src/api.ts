@@ -69,12 +69,16 @@ export interface LLMInfo {
   auth_mode: "cli" | "api" | "none";
 }
 
+export type StorageMode = "local" | "local_with_gdrive";
+
 export interface AppSettingsSummary {
   onboarding_completed: boolean;
   pet_enabled: boolean;
   x_enabled: boolean;
   rsshub_configured: boolean;
   x_api_configured: boolean;
+  storage_mode?: StorageMode;
+  gdrive_configured?: boolean;
 }
 
 export interface HealthInfo {
@@ -361,17 +365,33 @@ export interface AppSettingsResponse {
     has_x_bearer_token: boolean;
     rsshub_token_configured: boolean;
   };
+  storage: {
+    mode: StorageMode;
+    data_dir: string;
+    sqlite_path: string;
+    lancedb_dir: string;
+    archive_dir: string;
+    gdrive_rclone_remote: string;
+    gdrive_configured: boolean;
+  };
 }
 
 export interface DetectedCLI {
   installed: boolean;
   path: string;
+  display_path?: string;
   hint: string;
+  logged_in?: boolean | null;
+  auth_detail?: string;
+  can_auto_auth?: boolean;
+  can_auto_install?: boolean;
+  install_cmd?: string;
 }
 
 export interface DetectedEnvResponse {
   clis: Record<string, DetectedCLI>;
   docker_installed: boolean;
+  rclone_installed?: boolean;
   rsshub_reachable: boolean;
   rsshub_token_configured: boolean;
   rsshub_base_url: string;
@@ -384,6 +404,31 @@ export interface LLMTestResult {
   latency_ms: number;
   reply: string;
   error: string;
+  need_auth?: boolean;
+  need_install?: boolean;
+}
+
+export interface CLIAuthSessionResponse {
+  session_id: string;
+  provider: string;
+  kind: "auth" | "install";
+  status:
+    | "starting"
+    | "awaiting_browser"
+    | "awaiting_code"
+    | "installing"
+    | "succeeded"
+    | "failed"
+    | "cancelled";
+  auth_url: string;
+  device_code: string;
+  needs_code_input: boolean;
+  message: string;
+  error: string;
+  output_tail: string;
+  logged_in: boolean | null;
+  auth_detail: string;
+  cli_path: string;
 }
 
 export interface RSSHubConfigureResult {
@@ -395,10 +440,42 @@ export interface RSSHubConfigureResult {
   docker_output?: string;
 }
 
+declare global {
+  interface Window {
+    paperflowDesktop?: {
+      isDesktop: boolean;
+      platform: string;
+      apiBaseUrl?: string;
+      apiToken?: string;
+      openDataDir?: () => Promise<{ ok: boolean }>;
+      openExternal?: (url: string) => Promise<void>;
+    };
+  }
+}
+
+function getDesktopRuntime(): { baseUrl: string; token: string } {
+  if (typeof window === "undefined") {
+    return { baseUrl: "", token: "" };
+  }
+  const bridge = window.paperflowDesktop;
+  const baseUrl = (bridge?.apiBaseUrl || "").replace(/\/+$/, "");
+  const token = bridge?.apiToken || "";
+  return { baseUrl, token };
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+  const { baseUrl, token } = getDesktopRuntime();
+  const fullUrl = /^https?:\/\//i.test(url) ? url : `${baseUrl}${url}`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...((init?.headers as Record<string, string> | undefined) || {}),
+  };
+  if (token) {
+    headers["X-PaperFlow-Token"] = token;
+  }
+  const resp = await fetch(fullUrl, {
     ...init,
+    headers,
   });
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
@@ -650,10 +727,13 @@ export const api = {
     tier2_model?: string;
     deep_model?: string;
   }) =>
-    req<{ ok: boolean; llm: LLMInfo }>("/api/settings/llm", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    req<{ ok: boolean; llm: LLMInfo; auth?: { logged_in: boolean | null; auth_detail: string } }>(
+      "/api/settings/llm",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
   testLLMConnection: (payload?: {
     provider?: string;
     api_key?: string;
@@ -667,6 +747,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload || {}),
     }),
+  startCLIAuth: (payload: {
+    provider: string;
+    cli_bin?: string;
+    force_reauth?: boolean;
+    method?: "browser" | "device_auth";
+  }) =>
+    req<CLIAuthSessionResponse>("/api/settings/llm/auth/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getCLIAuthStatus: (sessionId: string) =>
+    req<CLIAuthSessionResponse>(`/api/settings/llm/auth/${encodeURIComponent(sessionId)}`),
+  submitCLIAuthInput: (sessionId: string, code: string) =>
+    req<CLIAuthSessionResponse>(`/api/settings/llm/auth/${encodeURIComponent(sessionId)}/input`, {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  cancelCLIAuth: (sessionId: string) =>
+    req<CLIAuthSessionResponse>(`/api/settings/llm/auth/${encodeURIComponent(sessionId)}/cancel`, {
+      method: "POST",
+    }),
+  startCLIInstall: (provider: string) =>
+    req<CLIAuthSessionResponse>("/api/settings/llm/cli/install", {
+      method: "POST",
+      body: JSON.stringify({ provider }),
+    }),
+  getCLIInstallStatus: (sessionId: string) =>
+    req<CLIAuthSessionResponse>(`/api/settings/llm/cli/install/${encodeURIComponent(sessionId)}`),
   savePreferences: (payload: {
     pet_enabled?: boolean;
     x_enabled?: boolean;
@@ -676,6 +784,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  saveStorageSettings: (payload: { mode: StorageMode; gdrive_rclone_remote?: string }) =>
+    req<{
+      ok: boolean;
+      storage: AppSettingsResponse["storage"];
+      app_settings: AppSettingsSummary;
+    }>("/api/settings/storage", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  syncGdrive: (dryRun = true) =>
+    req<{ ok: boolean; remote?: string; snapshot?: string | null; reason?: string; stdout?: string; stderr?: string }>(
+      `/api/sync/gdrive?dry_run=${dryRun ? "true" : "false"}`,
+      { method: "POST" }
+    ),
   configureRSSHub: (payload: {
     auth_token?: string;
     proxy_uri?: string;

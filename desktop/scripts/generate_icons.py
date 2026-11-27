@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render desktop/assets/icon.svg into crisp multi-size PNG icons for Linux AppImage/deb/Tray."""
+"""Render desktop/assets/icon.svg into crisp multi-size PNG icons (16..1024) for macOS & Ubuntu."""
 from __future__ import annotations
 
 import shutil
@@ -8,10 +8,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-SIZES = [16, 24, 32, 48, 64, 128, 256, 512]
+SIZES = [16, 24, 32, 48, 64, 128, 256, 512, 1024]
 
 
-def render_with_rsvg(svg_path: Path, out_dir: Path) -> bool:
+def render_with_rsvg(svg_path: Path, out_dir: Path, master_png: Path) -> bool:
     rsvg = shutil.which("rsvg-convert")
     if not rsvg:
         return False
@@ -20,6 +20,7 @@ def render_with_rsvg(svg_path: Path, out_dir: Path) -> bool:
             [rsvg, "-w", str(size), "-h", str(size), str(svg_path), "-o", str(out_dir / f"{size}x{size}.png")],
             check=True,
         )
+    shutil.copy2(out_dir / "1024x1024.png", master_png)
     return True
 
 
@@ -43,7 +44,7 @@ def _chrome_screenshot(chrome: str, html_path: Path, out_png: Path, size: int) -
     )
 
 
-def render_with_chrome(svg_path: Path, out_dir: Path) -> bool:
+def render_with_chrome(svg_path: Path, out_dir: Path, master_png: Path) -> bool:
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
     if not chrome:
         return False
@@ -66,14 +67,15 @@ def render_with_chrome(svg_path: Path, out_dir: Path) -> bool:
                 "</style></head><body>" + svg_text + "</body></html>",
                 encoding="utf-8",
             )
-            master_png = tmp_dir / "master_1024.png"
-            _chrome_screenshot(chrome, html_path, master_png, 1024)
-            img = Image.open(master_png).convert("RGBA")
+            tmp_master = tmp_dir / "master_1024.png"
+            _chrome_screenshot(chrome, html_path, tmp_master, 1024)
+            img = Image.open(tmp_master).convert("RGBA")
             if img.size != (1024, 1024):
                 img = img.crop((0, 0, min(1024, img.width), min(1024, img.height)))
             resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
             for size in SIZES:
                 img.resize((size, size), resample).save(out_dir / f"{size}x{size}.png", format="PNG", optimize=True)
+            shutil.copy2(out_dir / "1024x1024.png", master_png)
         else:
             for size in SIZES:
                 html_path = tmp_dir / f"icon_{size}.html"
@@ -85,6 +87,29 @@ def render_with_chrome(svg_path: Path, out_dir: Path) -> bool:
                     encoding="utf-8",
                 )
                 _chrome_screenshot(chrome, html_path, out_dir / f"{size}x{size}.png", size)
+            shutil.copy2(out_dir / "1024x1024.png", master_png)
+    return True
+
+
+def render_from_existing_png(out_dir: Path, master_png: Path) -> bool:
+    """Fallback using PIL to ensure 1024x1024 master PNG exists when SVG renderers are absent."""
+    source_png = out_dir / "1024x1024.png"
+    if not source_png.is_file():
+        source_png = out_dir / "512x512.png"
+    if not source_png.is_file():
+        return False
+    try:
+        from PIL import Image  # type: ignore
+    except Exception:
+        return False
+
+    img = Image.open(source_png).convert("RGBA")
+    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+    for size in SIZES:
+        dst = out_dir / f"{size}x{size}.png"
+        if not dst.is_file():
+            img.resize((size, size), resample).save(dst, format="PNG", optimize=True)
+    img.resize((1024, 1024), resample).save(master_png, format="PNG", optimize=True)
     return True
 
 
@@ -95,15 +120,19 @@ def main() -> int:
         svg_path = desktop_dir.parent / "web" / "public" / "icon.svg"
     out_dir = desktop_dir / "assets" / "icons"
     out_dir.mkdir(parents=True, exist_ok=True)
+    master_png = desktop_dir / "assets" / "icon.png"
 
-    if render_with_rsvg(svg_path, out_dir):
-        print(f"Rendered {len(SIZES)} PNG icons via rsvg-convert -> {out_dir}")
+    if render_with_rsvg(svg_path, out_dir, master_png):
+        print(f"Rendered {len(SIZES)} PNG icons + icon.png via rsvg-convert -> {out_dir}")
         return 0
-    if render_with_chrome(svg_path, out_dir):
-        print(f"Rendered {len(SIZES)} PNG icons via headless Chrome -> {out_dir}")
+    if render_with_chrome(svg_path, out_dir, master_png):
+        print(f"Rendered {len(SIZES)} PNG icons + icon.png via headless Chrome -> {out_dir}")
+        return 0
+    if render_from_existing_png(out_dir, master_png):
+        print(f"Ensured {len(SIZES)} PNG icons + icon.png via PIL fallback -> {out_dir}")
         return 0
 
-    print("ERROR: Neither rsvg-convert nor google-chrome is available.", file=sys.stderr)
+    print("ERROR: Neither rsvg-convert, google-chrome, nor existing PNG + PIL is available.", file=sys.stderr)
     return 1
 
 

@@ -14,6 +14,7 @@ from paperflow.connectors.notion import NotionConnector
 from paperflow.connectors.obsidian import ObsidianConnector
 from paperflow.llm.client import LLMClient
 from paperflow.llm.embeddings import build_embedder
+from paperflow.pipeline.app_settings import AppSettingsManager
 from paperflow.pipeline.daily import DailyPipeline
 from paperflow.pipeline.deep_read import DeepReader
 from paperflow.pipeline.interest_profile import InterestProfileStore
@@ -29,9 +30,11 @@ mcp = _MCPServer("paperflow")
 def _services():
     settings = load_settings()
     repo = SQLiteRepository(settings.sqlite_path)
+    app_settings = AppSettingsManager(settings, repo)
     embedder = build_embedder(settings)
     vector_store = LanceDBStore(settings.lancedb_dir, embedder)
-    llm = LLMClient(settings)
+    llm = LLMClient(settings, runtime_overrides=app_settings.get_llm_runtime_overrides())
+    app_settings.apply_to_runtime(llm)
     profile_store = InterestProfileStore(settings.sqlite_path)
     llm.set_profile_provider(
         lambda: (

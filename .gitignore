@@ -24,6 +24,7 @@ web/node_modules/
 web/dist/
 desktop/node_modules/
 desktop/dist/
+desktop/renderer/
 
 # Personal workstation ops skill (contains local LAN IP/paths) & external cloned repos
 skills/paperflow/

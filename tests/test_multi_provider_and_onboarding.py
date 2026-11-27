@@ -13,7 +13,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from paperflow.api import create_app
-from paperflow.config import EnvSettings, load_settings
+from paperflow.config import EnvSettings, enforce_loopback_host, load_settings
 from paperflow.llm.client import LLMClient
 from paperflow.models import RawResearchItem, ResearchItem
 from paperflow.pipeline.app_settings import AppSettingsManager, _mask_secret
@@ -38,6 +38,8 @@ _LLM_ENV_VARS = (
     "PAPERFLOW_DEEP_MODEL",
     "X_BEARER_TOKEN",
     "RSSHUB_BASE_URL",
+    "GDRIVE_RCLONE_REMOTE",
+    "PAPERFLOW_HOST",
 )
 
 
@@ -84,8 +86,22 @@ def test_env_settings_defaults_have_no_hardcoded_user_paths():
     assert env.agy_bin == ""
     assert env.obsidian_vault_path == "~/Obsidian Vault"
     assert env.paperflow_llm_provider == "auto"
+    assert env.paperflow_host == "127.0.0.1"
+    assert env.gdrive_rclone_remote == ""
     assert not env.agy_bin.startswith("/home/")
     assert not env.obsidian_vault_path.startswith("/home/")
+
+
+def test_enforce_loopback_host_blocks_lan_exposure():
+    assert enforce_loopback_host(None) == "127.0.0.1"
+    assert enforce_loopback_host("") == "127.0.0.1"
+    assert enforce_loopback_host("127.0.0.1") == "127.0.0.1"
+    assert enforce_loopback_host("localhost") == "localhost"
+    assert enforce_loopback_host("::1") == "::1"
+    # Non-loopback LAN/wildcard addresses must be coerced back to 127.0.0.1
+    assert enforce_loopback_host("0.0.0.0") == "127.0.0.1"
+    assert enforce_loopback_host("10.0.0.15") == "127.0.0.1"
+    assert enforce_loopback_host("192.168.1.20") == "127.0.0.1"
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +517,8 @@ def test_configure_rsshub_and_preferences_persist_safely(tmp_path: Path, monkeyp
             "x_enabled": False,
             "rsshub_configured": False,
             "x_api_configured": False,
+            "storage_mode": "local",
+            "gdrive_configured": False,
         },
     }
     assert settings.config.watchlist.social_enabled is False
@@ -595,14 +613,47 @@ def test_settings_and_health_api_endpoints_contract(tmp_path: Path, monkeypatch:
         "x_enabled",
         "rsshub_configured",
         "x_api_configured",
+        "storage_mode",
+        "gdrive_configured",
     }
     assert hd["app_settings"]["onboarding_completed"] is False
+    assert hd["app_settings"]["storage_mode"] == "local"
+    assert hd["app_settings"]["gdrive_configured"] is False
+
+    # 1b. CORS strictly allows app://paperflow & local loopback origins, rejects LAN/remote origins,
+    #     and backend does NOT serve a web page at /
+    cors_app = client.get("/api/health", headers={"Origin": "app://paperflow"})
+    assert cors_app.headers.get("access-control-allow-origin") == "app://paperflow"
+    cors_local = client.get("/api/health", headers={"Origin": "http://127.0.0.1:5173"})
+    assert cors_local.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+    cors_lan = client.get("/api/health", headers={"Origin": "http://192.168.1.50:8765"})
+    assert cors_lan.headers.get("access-control-allow-origin") is None
+    assert client.get("/").status_code == 404
+
+    # 1c. Per-launch Desktop IPC token rejects unauthorized local callers
+    secured_app = create_app(root_dir=ws, enable_scheduler=False, ipc_token="secret-desktop-ipc-token")
+    secured_client = TestClient(secured_app)
+    assert secured_client.get("/api/health").status_code == 401
+    assert secured_client.get("/api/health", headers={"X-PaperFlow-Token": "wrong"}).status_code == 401
+    assert secured_client.get("/api/health", headers={"X-PaperFlow-Token": "secret-desktop-ipc-token"}).status_code == 200
 
     # 2. GET /api/settings/app
     s_resp = client.get("/api/settings/app")
     assert s_resp.status_code == 200
     sd = s_resp.json()
-    assert set(sd.keys()) == {"onboarding_completed", "pet_enabled", "x_enabled", "llm", "x"}
+    assert set(sd.keys()) == {"onboarding_completed", "pet_enabled", "x_enabled", "llm", "x", "storage"}
+    assert set(sd["storage"].keys()) == {
+        "mode",
+        "data_dir",
+        "sqlite_path",
+        "lancedb_dir",
+        "archive_dir",
+        "gdrive_rclone_remote",
+        "gdrive_configured",
+    }
+    assert sd["storage"]["mode"] == "local"
+    assert sd["storage"]["gdrive_rclone_remote"] == ""
+    assert sd["storage"]["gdrive_configured"] is False
     assert set(sd["llm"].keys()) == {
         "requested_provider",
         "active_provider",
@@ -636,6 +687,7 @@ def test_settings_and_health_api_endpoints_contract(tmp_path: Path, monkeypatch:
     assert set(dd.keys()) == {
         "clis",
         "docker_installed",
+        "rclone_installed",
         "rsshub_reachable",
         "rsshub_token_configured",
         "rsshub_base_url",
@@ -716,7 +768,32 @@ def test_settings_and_health_api_endpoints_contract(tmp_path: Path, monkeypatch:
     assert rd["rsshub_token_configured"] is True
     assert rd["x_enabled"] is True
 
-    # 8. POST /api/settings/complete-onboarding
+    # 8. POST /api/settings/storage (user chooses local vs optional Google Drive rclone backup)
+    bad_storage = client.post("/api/settings/storage", json={"mode": "local_with_gdrive", "gdrive_rclone_remote": ""})
+    assert bad_storage.status_code == 400
+    bad_fmt = client.post("/api/settings/storage", json={"mode": "local_with_gdrive", "gdrive_rclone_remote": "gdrive_only"})
+    assert bad_fmt.status_code == 400
+
+    ok_gdrive = client.post(
+        "/api/settings/storage",
+        json={"mode": "local_with_gdrive", "gdrive_rclone_remote": "gdrive:PaperFlow"},
+    )
+    assert ok_gdrive.status_code == 200
+    assert ok_gdrive.json()["storage"]["mode"] == "local_with_gdrive"
+    assert ok_gdrive.json()["storage"]["gdrive_configured"] is True
+    assert ok_gdrive.json()["storage"]["gdrive_rclone_remote"] == "gdrive:PaperFlow"
+    assert "GDRIVE_RCLONE_REMOTE=gdrive:PaperFlow" in (ws / ".env").read_text(encoding="utf-8")
+
+    back_local = client.post("/api/settings/storage", json={"mode": "local"})
+    assert back_local.status_code == 200
+    assert back_local.json()["storage"]["mode"] == "local"
+    assert back_local.json()["storage"]["gdrive_configured"] is False
+    sync_blocked = client.post("/api/sync/gdrive?dry_run=true")
+    assert sync_blocked.status_code == 200
+    assert sync_blocked.json()["ok"] is False
+    assert "仅本地" in sync_blocked.json()["reason"]
+
+    # 9. POST /api/settings/complete-onboarding
     done_res = client.post(
         "/api/settings/complete-onboarding",
         json={"pet_enabled": True, "x_enabled": True},

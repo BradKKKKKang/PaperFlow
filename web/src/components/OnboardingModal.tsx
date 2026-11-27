@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -6,17 +6,22 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Copy,
   Cpu,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  HardDrive,
   KeyRound,
   Loader2,
+  LogIn,
   Radio,
   RefreshCw,
+  Send,
   Server,
   Settings,
-  Shield,
   Smile,
   Sparkles,
   Terminal,
@@ -27,9 +32,11 @@ import {
   api,
   AppSettingsResponse,
   AppSettingsSummary,
+  CLIAuthSessionResponse,
   DetectedEnvResponse,
   LLMTestResult,
   RSSHubConfigureResult,
+  StorageMode,
 } from "../api";
 
 export interface OnboardingModalProps {
@@ -47,9 +54,9 @@ type LLMModeTab = "cli" | "api" | "auto";
 interface CLIProviderMeta {
   id: string;
   name: string;
-  subtitle: string;
   loginCmd: string;
   installHint: string;
+  supportsDeviceAuth?: boolean;
 }
 
 interface APIProviderMeta {
@@ -58,6 +65,7 @@ interface APIProviderMeta {
   subtitle: string;
   keyKind: "openai" | "anthropic" | "gemini";
   keyPlaceholder: string;
+  keyUrl?: string;
   modelPresets: string[];
   modelPlaceholder: string;
 }
@@ -66,30 +74,27 @@ const CLI_PROVIDERS: ReadonlyArray<CLIProviderMeta> = [
   {
     id: "claude_code",
     name: "Claude Code",
-    subtitle: "复用本机 Claude Pro / Max 订阅，免单独买 API",
-    loginCmd: "claude login",
-    installHint: "在终端运行 claude login 完成授权后再点击测试连通性",
+    loginCmd: "claude auth login",
+    installHint: "点击「验证登录」自动拉起 Claude 授权页面",
   },
   {
     id: "codex_cli",
     name: "Codex CLI",
-    subtitle: "复用 ChatGPT Plus / Pro / Team 账号额度",
     loginCmd: "codex login",
-    installHint: "在终端运行 codex login 登录 ChatGPT 账号后再测试",
+    installHint: "点击「验证登录」自动拉起 ChatGPT / OpenAI 授权页面",
+    supportsDeviceAuth: true,
   },
   {
     id: "gemini_cli",
     name: "Gemini CLI",
-    subtitle: "使用 Google 账号登录，免单独申请 API Key",
     loginCmd: "gemini",
-    installHint: "在终端首次运行 gemini 按提示完成 Google 账号授权",
+    installHint: "点击「验证登录」自动拉起 Google 账号授权页面",
   },
   {
     id: "agy_cli",
     name: "Antigravity CLI",
-    subtitle: "复用本机 Antigravity CLI 登录态与模型路由",
     loginCmd: "agy",
-    installHint: "在终端确认 agy 已登录且可正常响应后再测试",
+    installHint: "点击「验证登录」自动拉起 Google OAuth 授权页面",
   },
 ];
 
@@ -97,38 +102,41 @@ const API_PROVIDERS: ReadonlyArray<APIProviderMeta> = [
   {
     id: "openai_api",
     name: "OpenAI API",
-    subtitle: "GPT-4.1 / o4-mini 官方接口",
+    subtitle: "GPT-4.1 · o4-mini",
     keyKind: "openai",
     keyPlaceholder: "sk-proj-...",
+    keyUrl: "https://platform.openai.com/api-keys",
     modelPresets: ["gpt-4.1-mini", "gpt-4.1", "o4-mini"],
-    modelPlaceholder: "可选覆盖，如 gpt-4.1-mini 或 gpt-4.1",
+    modelPlaceholder: "默认",
   },
   {
     id: "anthropic_api",
     name: "Anthropic API",
-    subtitle: "Claude Sonnet / Opus 官方接口",
+    subtitle: "Claude Sonnet · Opus",
     keyKind: "anthropic",
     keyPlaceholder: "sk-ant-...",
+    keyUrl: "https://console.anthropic.com/settings/keys",
     modelPresets: ["claude-sonnet-4-5", "claude-opus-4-1"],
-    modelPlaceholder: "可选覆盖，如 claude-sonnet-4-5",
+    modelPlaceholder: "默认",
   },
   {
     id: "gemini_api",
     name: "Gemini API",
-    subtitle: "Gemini 2.5 Flash / Pro 官方接口",
+    subtitle: "Gemini 2.5 Flash · Pro",
     keyKind: "gemini",
     keyPlaceholder: "AIza...",
+    keyUrl: "https://aistudio.google.com/apikey",
     modelPresets: ["gemini-2.5-flash", "gemini-2.5-pro"],
-    modelPlaceholder: "可选覆盖，如 gemini-2.5-flash",
+    modelPlaceholder: "默认",
   },
   {
     id: "openai_compatible",
     name: "OpenAI 兼容接口",
-    subtitle: "Ollama 本地模型 / DeepSeek / OpenRouter",
+    subtitle: "Ollama · DeepSeek · OpenRouter",
     keyKind: "openai",
-    keyPlaceholder: "本地 Ollama 可留空，云端服务填写 API Key",
+    keyPlaceholder: "可选（本地模型留空）",
     modelPresets: [],
-    modelPlaceholder: "如 qwen2.5:14b / deepseek-chat",
+    modelPlaceholder: "qwen2.5:14b / deepseek-chat",
   },
 ];
 
@@ -137,10 +145,11 @@ const COMPAT_PRESETS: ReadonlyArray<{
   label: string;
   baseUrl: string;
   model: string;
+  keyUrl?: string;
 }> = [
   {
     id: "ollama",
-    label: "Ollama (127.0.0.1:11434/v1)",
+    label: "Ollama",
     baseUrl: "http://127.0.0.1:11434/v1",
     model: "qwen2.5:14b",
   },
@@ -149,17 +158,29 @@ const COMPAT_PRESETS: ReadonlyArray<{
     label: "DeepSeek",
     baseUrl: "https://api.deepseek.com/v1",
     model: "deepseek-chat",
+    keyUrl: "https://platform.deepseek.com/api_keys",
   },
   {
     id: "openrouter",
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",
     model: "anthropic/claude-sonnet-4",
+    keyUrl: "https://openrouter.ai/keys",
   },
 ];
 
 const CLI_IDS = new Set(CLI_PROVIDERS.map((p) => p.id));
 const API_IDS = new Set(API_PROVIDERS.map((p) => p.id));
+
+function openExternalAuthUrl(url: string): boolean {
+  if (!url) return false;
+  if (typeof window !== "undefined" && window.paperflowDesktop?.openExternal) {
+    void window.paperflowDesktop.openExternal(url);
+    return true;
+  }
+  const win = window.open(url, "_blank", "noopener,noreferrer");
+  return Boolean(win);
+}
 
 async function copyTextSafe(text: string): Promise<boolean> {
   try {
@@ -168,7 +189,7 @@ async function copyTextSafe(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // fall back to execCommand on non-HTTPS LAN hosts
+    // fallback to execCommand when Clipboard API is unavailable
   }
   try {
     const ta = document.createElement("textarea");
@@ -226,9 +247,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [testingLLM, setTestingLLM] = useState(false);
   const [testResult, setTestResult] = useState<LLMTestResult | null>(null);
 
-  // Step 2: Pet state
+  // Step 1: Interactive CLI Auto-Auth & One-Click Install state
+  const [authSession, setAuthSession] = useState<CLIAuthSessionResponse | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authCodeInput, setAuthCodeInput] = useState("");
+  const [submittingAuthCode, setSubmittingAuthCode] = useState(false);
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const pollTimerRef = useRef<number | null>(null);
+  const openedAuthUrlRef = useRef<string>("");
+  const activeSessionRef = useRef<CLIAuthSessionResponse | null>(null);
+
+  // Step 2: Local storage & Desktop Pet state
   const [petEnabled, setPetEnabled] = useState<boolean>(true);
   const [savingPet, setSavingPet] = useState(false);
+  const [storageMode, setStorageMode] = useState<StorageMode>("local");
+  const [gdriveRemote, setGdriveRemote] = useState("");
+  const [savingStorage, setSavingStorage] = useState(false);
+  const [syncingDrive, setSyncingDrive] = useState(false);
+  const [storageResult, setStorageResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Step 3: X & RSSHub state
   const [xEnabled, setXEnabled] = useState<boolean>(true);
@@ -240,6 +276,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [startDocker, setStartDocker] = useState(true);
   const [savingRSSHub, setSavingRSSHub] = useState(false);
   const [rsshubResult, setRsshubResult] = useState<RSSHubConfigureResult | null>(null);
+  const [showCookieGuide, setShowCookieGuide] = useState(true);
   const [showXApiSection, setShowXApiSection] = useState(false);
   const [xBearerToken, setXBearerToken] = useState("");
   const [showXBearer, setShowXBearer] = useState(false);
@@ -283,6 +320,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             : ""
         );
         setPetEnabled(appRes.pet_enabled);
+        setStorageMode(appRes.storage?.mode || "local");
+        setGdriveRemote(appRes.storage?.gdrive_rclone_remote || "");
         setXEnabled(appRes.x_enabled);
         setRsshubBaseUrl(appRes.x.rsshub_base_url || envRes?.rsshub_base_url || "http://127.0.0.1:1200");
         setLlmDirty(false);
@@ -294,6 +333,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           setRsshubBaseUrl(envRes.rsshub_base_url);
         }
       }
+      const tokenAlreadyReady = Boolean(
+        envRes?.rsshub_token_configured ?? appRes?.x.rsshub_token_configured
+      );
+      setShowCookieGuide(!tokenAlreadyReady);
     },
     [isFirstRun]
   );
@@ -329,10 +372,50 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     }
   };
 
+  const stopAuthPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelActiveAuthSession = useCallback(
+    async (silent = true) => {
+      stopAuthPolling();
+      const cur = activeSessionRef.current;
+      activeSessionRef.current = null;
+      openedAuthUrlRef.current = "";
+      setAuthSession(null);
+      setAuthLoading(false);
+      setPopupBlocked(false);
+      setAuthCodeInput("");
+      if (
+        cur &&
+        cur.session_id &&
+        cur.kind === "auth" &&
+        ["starting", "awaiting_browser", "awaiting_code"].includes(cur.status)
+      ) {
+        try {
+          await api.cancelCLIAuth(cur.session_id);
+        } catch {
+          // ignore already-finished session
+        }
+        if (!silent) {
+          onNotify("已取消登录验证");
+        }
+      }
+    },
+    [onNotify, stopAuthPolling]
+  );
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      void cancelActiveAuthSession(true);
+      return;
+    }
     setStep(1);
     setTestResult(null);
+    setStorageResult(null);
     setRsshubResult(null);
     setApiKeyInput("");
     setShowApiKey(false);
@@ -342,10 +425,209 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     setShowXBearer(false);
     setShowAdvancedLLM(false);
     setShowXApiSection(false);
+    void cancelActiveAuthSession(true);
     void loadAll();
-  }, [open, loadAll]);
+  }, [open, loadAll, cancelActiveAuthSession]);
+
+  useEffect(() => {
+    return () => {
+      stopAuthPolling();
+      const cur = activeSessionRef.current;
+      if (
+        cur &&
+        cur.session_id &&
+        cur.kind === "auth" &&
+        ["starting", "awaiting_browser", "awaiting_code"].includes(cur.status)
+      ) {
+        void api.cancelCLIAuth(cur.session_id).catch(() => {});
+      }
+    };
+  }, [stopAuthPolling]);
 
   if (!open) return null;
+
+  const maybeAutoOpenAuthUrl = (url: string) => {
+    if (!url || openedAuthUrlRef.current === url) return;
+    openedAuthUrlRef.current = url;
+    const opened = openExternalAuthUrl(url);
+    setPopupBlocked(!opened);
+  };
+
+  const finalizeAuthenticatedProvider = async (providerId: string) => {
+    try {
+      const payload: { provider: string; cli_bin?: string } = { provider: providerId };
+      const cleanBin = cliBinInput.trim();
+      if (cleanBin && CLI_IDS.has(providerId)) {
+        payload.cli_bin = cleanBin;
+      }
+      const saveRes = await api.saveLLMSettings(payload);
+      const [freshApp, freshEnv] = await Promise.all([
+        api.appSettings().catch(() => null),
+        api.detectEnv().catch(() => null),
+      ]);
+      if (freshApp) {
+        setSettings(freshApp);
+        setInitialProvider(freshApp.llm.requested_provider || freshApp.llm.active_provider || providerId);
+      }
+      if (freshEnv) {
+        setDetect(freshEnv);
+      }
+      setLlmDirty(false);
+      onSettingsChanged();
+      onNotify(`验证成功，已启用 ${saveRes.llm.display_name}`);
+    } catch (err) {
+      await refreshDetect();
+      onNotify(`登录已完成，保存配置时提示：${(err as Error).message}`, "err");
+    }
+  };
+
+  const startCLIAuthFlow = async (
+    providerId: string,
+    opts?: { forceReauth?: boolean; method?: "browser" | "device_auth" }
+  ) => {
+    if (!CLI_IDS.has(providerId)) return;
+    await cancelActiveAuthSession(true);
+    setAuthLoading(true);
+    setTestResult(null);
+    setPopupBlocked(false);
+    setAuthCodeInput("");
+    try {
+      const res = await api.startCLIAuth({
+        provider: providerId,
+        cli_bin: cliBinInput.trim() || undefined,
+        force_reauth: Boolean(opts?.forceReauth),
+        method: opts?.method || "browser",
+      });
+      activeSessionRef.current = res;
+      setAuthSession(res);
+      if (res.auth_url) {
+        maybeAutoOpenAuthUrl(res.auth_url);
+      }
+      if (res.status === "succeeded") {
+        await finalizeAuthenticatedProvider(providerId);
+        return;
+      }
+      if (res.status === "failed" || res.status === "cancelled" || !res.session_id) {
+        return;
+      }
+
+      // Poll until the browser OAuth flow completes
+      const sid = res.session_id;
+      pollTimerRef.current = window.setInterval(async () => {
+        try {
+          const next = await api.getCLIAuthStatus(sid);
+          if (activeSessionRef.current?.session_id !== sid) return;
+          activeSessionRef.current = next;
+          setAuthSession(next);
+          if (next.auth_url) {
+            maybeAutoOpenAuthUrl(next.auth_url);
+          }
+          if (next.status === "succeeded") {
+            stopAuthPolling();
+            await finalizeAuthenticatedProvider(providerId);
+          } else if (next.status === "failed" || next.status === "cancelled") {
+            stopAuthPolling();
+          }
+        } catch {
+          stopAuthPolling();
+        }
+      }, 1200);
+    } catch (err) {
+      const msg = (err as Error).message;
+      setAuthSession({
+        session_id: "",
+        provider: providerId,
+        kind: "auth",
+        status: "failed",
+        auth_url: "",
+        device_code: "",
+        needs_code_input: false,
+        message: "",
+        error: msg,
+        output_tail: "",
+        logged_in: false,
+        auth_detail: "",
+        cli_path: "",
+      });
+      onNotify(`拉起验证界面失败: ${msg}`, "err");
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSubmitAuthCode = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!authSession?.session_id || !authCodeInput.trim() || submittingAuthCode) return;
+    setSubmittingAuthCode(true);
+    try {
+      const updated = await api.submitCLIAuthInput(authSession.session_id, authCodeInput.trim());
+      activeSessionRef.current = updated;
+      setAuthSession(updated);
+      setAuthCodeInput("");
+    } catch (err) {
+      onNotify(`提交授权码失败: ${(err as Error).message}`, "err");
+    } finally {
+      setSubmittingAuthCode(false);
+    }
+  };
+
+  const startCLIInstallFlow = async (providerId: string) => {
+    if (!CLI_IDS.has(providerId)) return;
+    await cancelActiveAuthSession(true);
+    setAuthLoading(true);
+    setTestResult(null);
+    try {
+      const res = await api.startCLIInstall(providerId);
+      activeSessionRef.current = res;
+      setAuthSession(res);
+      if (res.status === "succeeded") {
+        await refreshDetect();
+        await startCLIAuthFlow(providerId, { forceReauth: false });
+        return;
+      }
+      if (res.status === "failed" || !res.session_id) return;
+
+      const sid = res.session_id;
+      pollTimerRef.current = window.setInterval(async () => {
+        try {
+          const next = await api.getCLIInstallStatus(sid);
+          if (activeSessionRef.current?.session_id !== sid) return;
+          activeSessionRef.current = next;
+          setAuthSession(next);
+          if (next.status === "succeeded") {
+            stopAuthPolling();
+            await refreshDetect();
+            onNotify("CLI 安装完成，正在自动拉起登录验证...");
+            await startCLIAuthFlow(providerId, { forceReauth: false });
+          } else if (next.status === "failed" || next.status === "cancelled") {
+            stopAuthPolling();
+          }
+        } catch {
+          stopAuthPolling();
+        }
+      }, 1500);
+    } catch (err) {
+      const msg = (err as Error).message;
+      setAuthSession({
+        session_id: "",
+        provider: providerId,
+        kind: "install",
+        status: "failed",
+        auth_url: "",
+        device_code: "",
+        needs_code_input: false,
+        message: "",
+        error: msg,
+        output_tail: "",
+        logged_in: false,
+        auth_detail: "",
+        cli_path: "",
+      });
+      onNotify(`自动安装失败: ${msg}`, "err");
+    } finally {
+      setAuthLoading(false);
+    }
+  };
 
   const handleCopy = async (key: string, value: string) => {
     const ok = await copyTextSafe(value);
@@ -357,13 +639,20 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     }
   };
 
-  const selectProviderCard = (nextProvider: string) => {
+  const selectProviderCard = (nextProvider: string, opts?: { autoTriggerAuth?: boolean }) => {
+    const switching = nextProvider !== selectedProvider;
     setSelectedProvider(nextProvider);
     setTestResult(null);
     setLlmDirty(true);
+
+    if (switching && activeSessionRef.current && activeSessionRef.current.provider !== nextProvider) {
+      void cancelActiveAuthSession(true);
+    }
+
     if (nextProvider !== initialProvider) {
-      // Avoid carrying model names or API keys across incompatible providers
+      // Avoid carrying model names, custom CLI path, or API keys across incompatible providers
       setApiKeyInput("");
+      setCliBinInput("");
       setTier1ModelInput("");
       setTier2ModelInput("");
       setDeepModelInput("");
@@ -371,6 +660,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         setCompatModelInput("");
       }
     } else if (settings) {
+      setCliBinInput(settings.llm.cli_bin || "");
       setTier1ModelInput(settings.llm.tier1_model || "");
       setTier2ModelInput(settings.llm.tier2_model || "");
       setDeepModelInput(settings.llm.deep_model || "");
@@ -380,6 +670,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           : ""
       );
     }
+
+    // Automatically launch verification UI when user selects an installed-but-unauthenticated CLI
+    if (opts?.autoTriggerAuth && CLI_IDS.has(nextProvider)) {
+      const cliInfo = detect?.clis?.[nextProvider];
+      if (cliInfo?.installed && cliInfo.logged_in !== true) {
+        void startCLIAuthFlow(nextProvider, { forceReauth: false });
+      }
+    }
   };
 
   const handleSwitchModeTab = (nextMode: LLMModeTab) => {
@@ -388,8 +686,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       selectProviderCard("auto");
     } else if (nextMode === "cli") {
       if (!CLI_IDS.has(selectedProvider)) {
+        const firstLoggedIn = CLI_PROVIDERS.find(
+          (c) => detect?.clis?.[c.id]?.installed && detect?.clis?.[c.id]?.logged_in === true
+        );
         const firstInstalled = CLI_PROVIDERS.find((c) => detect?.clis?.[c.id]?.installed);
-        selectProviderCard(firstInstalled?.id || "claude_code");
+        selectProviderCard(firstLoggedIn?.id || firstInstalled?.id || "claude_code");
       }
     } else if (nextMode === "api") {
       if (!API_IDS.has(selectedProvider)) {
@@ -444,6 +745,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       setApiKeyInput("");
       setLlmDirty(false);
       onSettingsChanged();
+      if (CLI_IDS.has(selectedProvider) && res.auth?.logged_in === false) {
+        if (!silent) {
+          onNotify(`已选择 ${res.llm.display_name}，正在自动拉起登录验证...`);
+        }
+        void startCLIAuthFlow(selectedProvider, { forceReauth: false });
+        return true;
+      }
       if (!silent) {
         onNotify(`已保存模型配置：${res.llm.display_name}`);
       }
@@ -490,6 +798,80 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       onNotify(`保存小宠物偏好失败: ${(err as Error).message}`, "err");
     } finally {
       setSavingPet(false);
+    }
+  };
+
+  const handleSelectStorageMode = async (nextMode: StorageMode) => {
+    setStorageMode(nextMode);
+    setStorageResult(null);
+    if (nextMode === "local") {
+      setSavingStorage(true);
+      try {
+        const res = await api.saveStorageSettings({ mode: "local" });
+        const fresh = await api.appSettings().catch(() => null);
+        if (fresh) setSettings(fresh);
+        onSettingsChanged(res.app_settings);
+        setStorageResult({ ok: true, message: "已切换为仅存放在本地（./data）" });
+      } catch (err) {
+        const msg = (err as Error).message;
+        setStorageResult({ ok: false, message: msg });
+        onNotify(`保存存储设置失败: ${msg}`, "err");
+      } finally {
+        setSavingStorage(false);
+      }
+    }
+  };
+
+  const handleSaveGdriveStorage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingStorage) return;
+    setSavingStorage(true);
+    setStorageResult(null);
+    try {
+      const res = await api.saveStorageSettings({
+        mode: "local_with_gdrive",
+        gdrive_rclone_remote: gdriveRemote.trim(),
+      });
+      const fresh = await api.appSettings().catch(() => null);
+      if (fresh) setSettings(fresh);
+      onSettingsChanged(res.app_settings);
+      setStorageResult({
+        ok: true,
+        message: `已启用 Google Drive 备份（${res.storage.gdrive_rclone_remote}）`,
+      });
+      onNotify("已保存 Google Drive 备份配置");
+    } catch (err) {
+      const msg = (err as Error).message;
+      setStorageResult({ ok: false, message: msg });
+      onNotify(`保存失败: ${msg}`, "err");
+    } finally {
+      setSavingStorage(false);
+    }
+  };
+
+  const handleRunGdriveSync = async (dryRun: boolean) => {
+    if (syncingDrive) return;
+    setSyncingDrive(true);
+    setStorageResult(null);
+    try {
+      const res = await api.syncGdrive(dryRun);
+      if (res.ok) {
+        setStorageResult({
+          ok: true,
+          message: dryRun
+            ? `rclone 预检通过（${res.remote || gdriveRemote}）`
+            : `已将本地数据库快照与归档同步至 ${res.remote || gdriveRemote}`,
+        });
+      } else {
+        setStorageResult({
+          ok: false,
+          message: res.reason || res.stderr || "同步失败，请检查 rclone 配置",
+        });
+      }
+    } catch (err) {
+      setStorageResult({ ok: false, message: (err as Error).message });
+    } finally {
+      setSyncingDrive(false);
     }
   };
 
@@ -614,7 +996,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     return settings.llm.masked_keys[kind] || "";
   };
 
-  const installedCliCount = CLI_PROVIDERS.filter((c) => detect?.clis?.[c.id]?.installed).length;
   const llmConfigured = Boolean(settings?.llm.configured);
   const rsshubTokenReady = Boolean(
     detect?.rsshub_token_configured ?? settings?.x.rsshub_token_configured
@@ -625,8 +1006,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const selectedCliTestTip =
     activeCliMeta?.installHint ||
     (selectedProvider === "auto"
-      ? "请先在终端登录任一 CLI（如 claude login / codex login / gemini），或切换到 API Key 模式"
-      : "请检查 API Key、模型名称与网络代理设置后重试");
+      ? "请在终端登录任一 CLI，或切换到 API Key 模式"
+      : "请检查 API Key、模型名称与网络后重试");
 
   return (
     <div
@@ -662,11 +1043,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         <div className="pf-onboard-stepper" role="tablist" aria-label="配置步骤">
           {(
             [
-              { id: 1 as const, label: "1. AI 模型接入", done: llmConfigured },
-              { id: 2 as const, label: "2. 桌面小宠物", done: step > 2 || !isFirstRun },
+              { id: 1 as const, label: "1. AI 模型", done: llmConfigured },
+              { id: 2 as const, label: "2. 存储与桌面", done: step > 2 || !isFirstRun },
               {
                 id: 3 as const,
-                label: "3. X 动态与 RSSHub",
+                label: "3. X 与 RSSHub",
                 done: !xEnabled || rsshubTokenReady || Boolean(settings?.x.has_x_bearer_token),
               },
             ] as const
@@ -711,18 +1092,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       <span className="pf-onboard-status-text">
                         {llmConfigured && settings ? (
                           <>
-                            当前已接入 <strong>{settings.llm.display_name}</strong>
-                            <span className="pf-onboard-status-meta">
-                              （{settings.llm.auth_mode === "cli" ? "CLI 账号直连" : "API 模式"}）
-                            </span>
+                            当前：<strong>{settings.llm.display_name}</strong>
                           </>
                         ) : (
-                          <>
-                            尚未接入 AI 模型
-                            <span className="pf-onboard-status-meta">
-                              （本机已检测到 {installedCliCount} 个可用 CLI）
-                            </span>
-                          </>
+                          <>未连接 AI 模型</>
                         )}
                       </span>
                     </div>
@@ -733,7 +1106,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       disabled={detecting}
                     >
                       <RefreshCw size={11} className={detecting ? "spin" : ""} />
-                      <span>重新检测</span>
+                      <span>刷新</span>
                     </button>
                   </div>
 
@@ -748,7 +1121,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         onClick={() => handleSwitchModeTab("cli")}
                       >
                         <Terminal size={12} />
-                        <span>CLI 账号直连（免单独买 API）</span>
+                        <span>CLI 账号</span>
                       </button>
                       <button
                         type="button"
@@ -758,7 +1131,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         onClick={() => handleSwitchModeTab("api")}
                       >
                         <KeyRound size={12} />
-                        <span>API Key / 本地模型</span>
+                        <span>API Key</span>
                       </button>
                       <button
                         type="button"
@@ -768,31 +1141,41 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         onClick={() => handleSwitchModeTab("auto")}
                       >
                         <Zap size={12} />
-                        <span>自动检测 (Auto)</span>
+                        <span>自动</span>
                       </button>
                     </div>
                   </div>
 
-                  {/* CLI 2x2 Grid */}
+                  {/* CLI 2x2 Grid + Automatic Verification / Install Panel */}
                   {modeTab === "cli" && (
                     <>
                       <div className="pf-onboard-grid">
                         {CLI_PROVIDERS.map((cli) => {
                           const info = detect?.clis?.[cli.id];
                           const installed = Boolean(info?.installed);
+                          const loggedIn = info?.logged_in === true;
                           const selected = selectedProvider === cli.id;
-                          const copyId = `cli:${cli.id}`;
+                          const stateClass = loggedIn ? "ok" : installed ? "warn" : "";
+                          const dotClass = loggedIn ? "ok" : installed ? "warn" : "muted";
+                          const stateLabel = loggedIn ? "已登录" : installed ? "待登录" : "未安装";
+                          const subCopy = loggedIn
+                            ? info?.auth_detail || "本机已授权，可直接使用"
+                            : installed
+                              ? "点击自动拉起验证登录"
+                              : info?.can_auto_install
+                                ? "点击下方一键安装并登录"
+                                : "未检测到本机安装";
                           return (
                             <div
                               key={cli.id}
                               role="button"
                               tabIndex={0}
                               className={`pf-onboard-card ${selected ? "selected" : ""}`}
-                              onClick={() => selectProviderCard(cli.id)}
+                              onClick={() => selectProviderCard(cli.id, { autoTriggerAuth: true })}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ") {
                                   e.preventDefault();
-                                  selectProviderCard(cli.id);
+                                  selectProviderCard(cli.id, { autoTriggerAuth: true });
                                 }
                               }}
                             >
@@ -801,53 +1184,333 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                   <Terminal size={14} />
                                   <strong>{cli.name}</strong>
                                 </div>
-                                <span
-                                  className={`pf-onboard-card-state ${installed ? "ok" : ""}`}
-                                >
-                                  <span
-                                    className={`pf-onboard-live-dot ${installed ? "ok" : "muted"}`}
-                                    aria-hidden="true"
-                                  />
-                                  <span>{installed ? "已安装" : "未安装"}</span>
+                                <span className={`pf-onboard-card-state ${stateClass}`}>
+                                  <span className={`pf-onboard-live-dot ${dotClass}`} aria-hidden="true" />
+                                  <span>{stateLabel}</span>
                                 </span>
                               </div>
-                              <p className="pf-onboard-card-desc">{cli.subtitle}</p>
-                              <div className="pf-onboard-cmd-row">
-                                <code className="pf-onboard-cmd">{cli.loginCmd}</code>
-                                <button
-                                  type="button"
-                                  className="pf-onboard-copy-btn"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleCopy(copyId, cli.loginCmd);
-                                  }}
-                                  title={`复制登录命令：${cli.loginCmd}`}
-                                >
-                                  {copiedKey === copyId ? <Check size={11} /> : <Copy size={11} />}
-                                  <span>{copiedKey === copyId ? "已复制" : "复制"}</span>
-                                </button>
-                              </div>
-                              {installed && info?.path && (
-                                <span className="pf-onboard-card-path" title={info.path}>
-                                  {info.path}
-                                </span>
-                              )}
+                              <p className="pf-onboard-card-desc pf-onboard-cli-sub">{subCopy}</p>
                             </div>
                           );
                         })}
                       </div>
 
-                      {activeCliMeta && (
-                        <div className="pf-onboard-hint-box">
-                          <Terminal size={14} />
-                          <div>
-                            <strong>{activeCliMeta.name} 使用说明：</strong>
-                            <span>
-                              {detect?.clis?.[activeCliMeta.id]?.hint || activeCliMeta.installHint}
-                            </span>
+                      {/* Contextual CLI Auth / Install Panel */}
+                      {activeCliMeta && (() => {
+                        const cliInfo = detect?.clis?.[activeCliMeta.id];
+                        const installed = Boolean(cliInfo?.installed);
+                        const loggedIn = cliInfo?.logged_in === true;
+                        const hasMatchingSession =
+                          authSession && authSession.provider === activeCliMeta.id;
+                        const isAuthRunning = Boolean(
+                          hasMatchingSession &&
+                            authSession.kind === "auth" &&
+                            ["starting", "awaiting_browser", "awaiting_code"].includes(authSession.status)
+                        );
+                        const isInstalling = Boolean(
+                          hasMatchingSession &&
+                            authSession.kind === "install" &&
+                            authSession.status === "installing"
+                        );
+                        const isActiveProvider =
+                          settings?.llm.active_provider === activeCliMeta.id &&
+                          settings?.llm.requested_provider === activeCliMeta.id;
+                        const installCopyId = `install:${activeCliMeta.id}`;
+
+                        return (
+                          <div className="pf-onboard-config-panel pf-onboard-auth-panel">
+                            {/* Case 1: Active OAuth verification or auto-install session */}
+                            {(authLoading || hasMatchingSession) ? (
+                              <div className="pf-onboard-auth-live">
+                                <div className="pf-onboard-auth-head">
+                                  <div className="pf-onboard-auth-title">
+                                    {authLoading || isAuthRunning || isInstalling ? (
+                                      <Loader2 size={15} className="spin pf-onboard-accent-icon" />
+                                    ) : authSession?.status === "succeeded" ? (
+                                      <CheckCircle2 size={15} className="pf-onboard-ok-icon" />
+                                    ) : (
+                                      <AlertCircle size={15} className="pf-onboard-err-icon" />
+                                    )}
+                                    <strong>
+                                      {authLoading
+                                        ? `正在启动 ${activeCliMeta.name} 验证...`
+                                        : isInstalling
+                                          ? `正在自动安装 ${activeCliMeta.name}...`
+                                          : authSession?.status === "succeeded"
+                                            ? `${activeCliMeta.name} 已验证并就绪`
+                                            : authSession?.status === "failed"
+                                              ? `${activeCliMeta.name} 验证未完成`
+                                              : authSession?.status === "cancelled"
+                                                ? "已取消验证"
+                                                : `正在等待 ${activeCliMeta.name} 授权...`}
+                                    </strong>
+                                  </div>
+                                  {(isAuthRunning || isInstalling) && (
+                                    <button
+                                      type="button"
+                                      className="pf-focus-inline-btn"
+                                      onClick={() => void cancelActiveAuthSession(false)}
+                                    >
+                                      取消
+                                    </button>
+                                  )}
+                                </div>
+
+                                {(authSession?.message || authSession?.error) && (
+                                  <p
+                                    className={`pf-onboard-auth-msg ${
+                                      authSession.status === "failed" ? "err" : ""
+                                    }`}
+                                  >
+                                    {authSession.status === "failed"
+                                      ? authSession.error || authSession.message
+                                      : authSession.message}
+                                  </p>
+                                )}
+
+                                {popupBlocked && authSession?.auth_url && isAuthRunning && (
+                                  <p className="pf-onboard-auth-warn">
+                                    浏览器拦截了自动弹窗，请点击下方按钮打开验证页面完成登录。
+                                  </p>
+                                )}
+
+                                {/* Device code pill when using --device-auth */}
+                                {authSession?.device_code && isAuthRunning && (
+                                  <div className="pf-onboard-device-code-row">
+                                    <span className="pf-onboard-device-label">一次性验证码</span>
+                                    <code className="pf-onboard-device-code">
+                                      {authSession.device_code}
+                                    </code>
+                                    <button
+                                      type="button"
+                                      className="pf-onboard-copy-btn"
+                                      onClick={() =>
+                                        void handleCopy("device_code", authSession.device_code)
+                                      }
+                                    >
+                                      {copiedKey === "device_code" ? (
+                                        <Check size={11} />
+                                      ) : (
+                                        <Copy size={11} />
+                                      )}
+                                      <span>{copiedKey === "device_code" ? "已复制" : "复制"}</span>
+                                    </button>
+                                  </div>
+                                )}
+
+                                {/* Primary verification actions */}
+                                {isAuthRunning && (
+                                  <div className="pf-onboard-auth-actions">
+                                    {authSession?.auth_url && (
+                                      <button
+                                        type="button"
+                                        className="pf-pill-btn ai"
+                                        onClick={() => {
+                                          const ok = openExternalAuthUrl(authSession.auth_url);
+                                          setPopupBlocked(!ok);
+                                        }}
+                                      >
+                                        <ExternalLink size={13} />
+                                        <span>打开验证页面</span>
+                                      </button>
+                                    )}
+                                    {activeCliMeta.supportsDeviceAuth && !authSession?.device_code && (
+                                      <button
+                                        type="button"
+                                        className="pf-pill-btn"
+                                        onClick={() =>
+                                          void startCLIAuthFlow(activeCliMeta.id, {
+                                            forceReauth: true,
+                                            method: "device_auth",
+                                          })
+                                        }
+                                      >
+                                        <span>改用设备码登录</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
+                                {/* Inline code submission (e.g. Claude Code OAuth callback code) */}
+                                {authSession?.needs_code_input && isAuthRunning && (
+                                  <form
+                                    className="pf-onboard-code-form"
+                                    onSubmit={(e) => void handleSubmitAuthCode(e)}
+                                  >
+                                    <input
+                                      type="text"
+                                      placeholder="如果浏览器返回了授权码，请粘贴到这里..."
+                                      value={authCodeInput}
+                                      onChange={(e) => setAuthCodeInput(e.target.value)}
+                                    />
+                                    <button
+                                      type="submit"
+                                      className="pf-pill-btn ai"
+                                      disabled={!authCodeInput.trim() || submittingAuthCode}
+                                    >
+                                      {submittingAuthCode ? (
+                                        <Loader2 size={12} className="spin" />
+                                      ) : (
+                                        <Send size={12} />
+                                      )}
+                                      <span>提交授权码</span>
+                                    </button>
+                                  </form>
+                                )}
+
+                                {/* Retry / re-auth buttons on failure or completion */}
+                                {authSession?.status === "failed" && (
+                                  <div className="pf-onboard-auth-actions">
+                                    {installed ? (
+                                      <button
+                                        type="button"
+                                        className="pf-pill-btn ai"
+                                        onClick={() =>
+                                          void startCLIAuthFlow(activeCliMeta.id, {
+                                            forceReauth: true,
+                                          })
+                                        }
+                                      >
+                                        <LogIn size={13} />
+                                        <span>重新拉起验证</span>
+                                      </button>
+                                    ) : cliInfo?.can_auto_install ? (
+                                      <button
+                                        type="button"
+                                        className="pf-pill-btn ai"
+                                        onClick={() => void startCLIInstallFlow(activeCliMeta.id)}
+                                      >
+                                        <Download size={13} />
+                                        <span>重试安装</span>
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                )}
+
+                                {authSession?.output_tail &&
+                                  (isInstalling || authSession.status === "failed") && (
+                                    <pre className="pf-onboard-docker-log">
+                                      {authSession.output_tail.slice(-600)}
+                                    </pre>
+                                  )}
+                              </div>
+                            ) : installed ? (
+                              /* Case 2: Installed CLI resting panel (logged in vs needs login) */
+                              <div className="pf-onboard-auth-ready">
+                                <div className="pf-onboard-auth-head">
+                                  <div className="pf-onboard-auth-title">
+                                    {loggedIn ? (
+                                      <CheckCircle2 size={15} className="pf-onboard-ok-icon" />
+                                    ) : (
+                                      <LogIn size={15} className="pf-onboard-accent-icon" />
+                                    )}
+                                    <strong>
+                                      {loggedIn
+                                        ? `${activeCliMeta.name} 已登录`
+                                        : `${activeCliMeta.name} 待授权登录`}
+                                    </strong>
+                                    {loggedIn && isActiveProvider && (
+                                      <span className="pf-onboard-badge green">使用中</span>
+                                    )}
+                                  </div>
+                                  <div className="pf-onboard-auth-actions">
+                                    {loggedIn ? (
+                                      <button
+                                        type="button"
+                                        className="pf-focus-inline-btn"
+                                        onClick={() =>
+                                          void startCLIAuthFlow(activeCliMeta.id, {
+                                            forceReauth: true,
+                                          })
+                                        }
+                                      >
+                                        <LogIn size={11} />
+                                        <span>切换账号 / 重新验证</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="pf-pill-btn ai"
+                                        onClick={() =>
+                                          void startCLIAuthFlow(activeCliMeta.id, {
+                                            forceReauth: false,
+                                          })
+                                        }
+                                      >
+                                        <LogIn size={13} />
+                                        <span>自动拉起验证界面</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="pf-onboard-auth-meta">
+                                  <span>{cliInfo?.auth_detail || activeCliMeta.installHint}</span>
+                                  {(cliInfo?.display_path || cliInfo?.path) && (
+                                    <code
+                                      className="pf-onboard-card-path"
+                                      title={cliInfo.display_path || cliInfo.path}
+                                    >
+                                      {cliInfo.display_path || cliInfo.path}
+                                    </code>
+                                  )}
+                                </div>
+                              </div>
+                            ) : (
+                              /* Case 3: Not installed -> One-click install & auto-login */
+                              <div className="pf-onboard-auth-install">
+                                <div className="pf-onboard-auth-head">
+                                  <div className="pf-onboard-auth-title">
+                                    <Download size={15} className="pf-onboard-accent-icon" />
+                                    <strong>本机尚未安装 {activeCliMeta.name}</strong>
+                                  </div>
+                                </div>
+                                <p className="pf-onboard-auth-msg">
+                                  已自动检索系统 PATH、~/.local/bin 及 nvm / fnm / volta / npm 目录，未找到{" "}
+                                  <code>{activeCliMeta.id === "claude_code" ? "claude" : activeCliMeta.id === "codex_cli" ? "codex" : activeCliMeta.id === "gemini_cli" ? "gemini" : "agy"}</code>。
+                                </p>
+                                <div className="pf-onboard-auth-actions">
+                                  {cliInfo?.can_auto_install && (
+                                    <button
+                                      type="button"
+                                      className="pf-pill-btn ai"
+                                      onClick={() => void startCLIInstallFlow(activeCliMeta.id)}
+                                    >
+                                      <Download size={13} />
+                                      <span>一键安装并拉起登录</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="pf-pill-btn"
+                                    onClick={() => setShowAdvancedLLM(true)}
+                                  >
+                                    <span>手动指定路径</span>
+                                  </button>
+                                </div>
+                                {cliInfo?.install_cmd && (
+                                  <div className="pf-onboard-cmd-row">
+                                    <code className="pf-onboard-cmd">{cliInfo.install_cmd}</code>
+                                    <button
+                                      type="button"
+                                      className="pf-onboard-copy-btn"
+                                      onClick={() =>
+                                        void handleCopy(installCopyId, cliInfo.install_cmd || "")
+                                      }
+                                    >
+                                      {copiedKey === installCopyId ? (
+                                        <Check size={11} />
+                                      ) : (
+                                        <Copy size={11} />
+                                      )}
+                                      <span>{copiedKey === installCopyId ? "已复制" : "复制"}</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </>
                   )}
 
@@ -902,7 +1565,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           <>
                             <div className="pf-onboard-field">
                               <div className="pf-onboard-field-head">
-                                <label htmlFor="pf-compat-url">接口地址 (Base URL)</label>
+                                <label htmlFor="pf-compat-url">Base URL</label>
                                 <div className="pf-onboard-preset-row">
                                   {COMPAT_PRESETS.map((preset) => (
                                     <button
@@ -938,7 +1601,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
                             <div className="pf-onboard-form-two">
                               <div className="pf-onboard-field">
-                                <label htmlFor="pf-compat-model">模型名称 (Model Name)</label>
+                                <label htmlFor="pf-compat-model">模型名称</label>
                                 <input
                                   id="pf-compat-model"
                                   type="text"
@@ -951,14 +1614,21 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                 />
                               </div>
                               <div className="pf-onboard-field">
-                                <label htmlFor="pf-compat-key">API Key（本地模型可留空）</label>
+                                <div className="pf-onboard-field-head">
+                                  <label htmlFor="pf-compat-key">API Key</label>
+                                  {hasSavedKeyFor("openai") && (
+                                    <span className="pf-onboard-saved-hint">
+                                      已保存 · {maskedKeyFor("openai") || "••••"}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="pf-onboard-input-wrap">
                                   <input
                                     id="pf-compat-key"
                                     type={showApiKey ? "text" : "password"}
                                     placeholder={
                                       hasSavedKeyFor("openai")
-                                        ? `已保存 (${maskedKeyFor("openai") || "****"})，留空保持不变`
+                                        ? "留空保持不变"
                                         : activeApiMeta.keyPlaceholder
                                     }
                                     value={apiKeyInput}
@@ -983,12 +1653,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           <>
                             <div className="pf-onboard-field">
                               <div className="pf-onboard-field-head">
-                                <label htmlFor="pf-api-key">{activeApiMeta.name} Key</label>
-                                {hasSavedKeyFor(activeApiMeta.keyKind) && (
-                                  <span className="pf-onboard-saved-hint">
-                                    已保存：{maskedKeyFor(activeApiMeta.keyKind) || "••••••••"}（留空保持不变）
-                                  </span>
-                                )}
+                                <label htmlFor="pf-api-key">API Key</label>
+                                <div className="pf-onboard-preset-row">
+                                  {hasSavedKeyFor(activeApiMeta.keyKind) && (
+                                    <span className="pf-onboard-saved-hint">
+                                      已保存 · {maskedKeyFor(activeApiMeta.keyKind) || "••••"}
+                                    </span>
+                                  )}
+                                  {activeApiMeta.keyUrl && (
+                                    <button
+                                      type="button"
+                                      className="pf-focus-inline-btn"
+                                      onClick={() => openExternalAuthUrl(activeApiMeta.keyUrl!)}
+                                    >
+                                      <ExternalLink size={11} />
+                                      <span>前往获取 Key</span>
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                               <div className="pf-onboard-input-wrap">
                                 <input
@@ -996,7 +1678,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                   type={showApiKey ? "text" : "password"}
                                   placeholder={
                                     hasSavedKeyFor(activeApiMeta.keyKind)
-                                      ? "留空沿用已保存的 Key，或粘贴新 Key 覆盖"
+                                      ? "留空保持不变"
                                       : activeApiMeta.keyPlaceholder
                                   }
                                   value={apiKeyInput}
@@ -1018,7 +1700,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
                             <div className="pf-onboard-field">
                               <div className="pf-onboard-field-head">
-                                <label htmlFor="pf-api-model">默认模型（可选覆盖）</label>
+                                <label htmlFor="pf-api-model">默认模型</label>
                                 <div className="pf-onboard-preset-row">
                                   {activeApiMeta.modelPresets.map((m) => (
                                     <button
@@ -1058,30 +1740,32 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       <div className="pf-onboard-auto-head">
                         <Cpu size={16} />
                         <div>
-                          <strong>自动路由模式 (Auto)</strong>
-                          <p>
-                            PaperFlow 会自动按「已登录的本机 CLI（Claude Code / Codex / Gemini /
-                            Antigravity）→ 已配置的 API Key」顺序择优接入，无需手动指定。
-                          </p>
+                          <strong>自动路由</strong>
+                          <p>优先本机 CLI，其次已配置的 API Key。</p>
                         </div>
                       </div>
                       <div className="pf-onboard-auto-chips">
                         {CLI_PROVIDERS.map((cli) => {
-                          const ok = Boolean(detect?.clis?.[cli.id]?.installed);
+                          const cliInfo = detect?.clis?.[cli.id];
+                          const installed = Boolean(cliInfo?.installed);
+                          const loggedIn = cliInfo?.logged_in === true;
+                          const chipClass = loggedIn ? "ok" : installed ? "warn" : "";
+                          const dotClass = loggedIn ? "ok" : installed ? "warn" : "muted";
+                          const stateText = loggedIn ? "已登录" : installed ? "待登录" : "未安装";
                           return (
                             <button
                               key={cli.id}
                               type="button"
-                              className={`pf-onboard-env-chip clickable ${ok ? "ok" : ""}`}
+                              className={`pf-onboard-env-chip clickable ${chipClass}`}
                               onClick={() => {
                                 setModeTab("cli");
-                                selectProviderCard(cli.id);
+                                selectProviderCard(cli.id, { autoTriggerAuth: true });
                               }}
-                              title="点击固定使用该 CLI"
+                              title="点击配置或拉起验证"
                             >
-                              <span className={`pf-onboard-live-dot ${ok ? "ok" : "muted"}`} />
+                              <span className={`pf-onboard-live-dot ${dotClass}`} />
                               <span>{cli.name}</span>
-                              <span className="pf-onboard-env-state">{ok ? "已安装" : "未安装"}</span>
+                              <span className="pf-onboard-env-state">{stateText}</span>
                             </button>
                           );
                         })}
@@ -1101,17 +1785,17 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         size={14}
                         className={`pf-onboard-chev ${showAdvancedLLM ? "open" : ""}`}
                       />
-                      <span>高级模型参数（可选）</span>
+                      <span>高级参数</span>
                     </button>
                     {showAdvancedLLM && (
                       <div className="pf-onboard-disclosure-body">
                         <div className="pf-onboard-form-two">
                           <div className="pf-onboard-field">
-                            <label htmlFor="pf-adv-clibin">自定义 CLI 可执行路径 (cli_bin)</label>
+                            <label htmlFor="pf-adv-clibin">CLI 路径</label>
                             <input
                               id="pf-adv-clibin"
                               type="text"
-                              placeholder="留空自动从 PATH 查找"
+                              placeholder="自动查找"
                               value={cliBinInput}
                               onChange={(e) => {
                                 setCliBinInput(e.target.value);
@@ -1120,11 +1804,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             />
                           </div>
                           <div className="pf-onboard-field">
-                            <label htmlFor="pf-adv-t1">Tier-1 初筛与评分模型</label>
+                            <label htmlFor="pf-adv-t1">初筛模型</label>
                             <input
                               id="pf-adv-t1"
                               type="text"
-                              placeholder="留空使用默认轻量模型"
+                              placeholder="默认"
                               value={tier1ModelInput}
                               onChange={(e) => {
                                 setTier1ModelInput(e.target.value);
@@ -1133,11 +1817,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             />
                           </div>
                           <div className="pf-onboard-field">
-                            <label htmlFor="pf-adv-t2">Tier-2 精读与问答模型</label>
+                            <label htmlFor="pf-adv-t2">精读模型</label>
                             <input
                               id="pf-adv-t2"
                               type="text"
-                              placeholder="留空使用默认主力模型"
+                              placeholder="默认"
                               value={tier2ModelInput}
                               onChange={(e) => {
                                 setTier2ModelInput(e.target.value);
@@ -1146,11 +1830,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             />
                           </div>
                           <div className="pf-onboard-field">
-                            <label htmlFor="pf-adv-deep">Deep 深度推理模型</label>
+                            <label htmlFor="pf-adv-deep">深度推理模型</label>
                             <input
                               id="pf-adv-deep"
                               type="text"
-                              placeholder="留空使用默认深度推理模型"
+                              placeholder="默认"
                               value={deepModelInput}
                               onChange={(e) => {
                                 setDeepModelInput(e.target.value);
@@ -1173,7 +1857,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         disabled={savingLLM}
                       >
                         {savingLLM ? <Loader2 size={13} className="spin" /> : <Check size={13} />}
-                        <span>{savingLLM ? "保存中..." : "保存模型配置"}</span>
+                        <span>{savingLLM ? "保存中..." : "保存配置"}</span>
                       </button>
                       <button
                         type="button"
@@ -1182,7 +1866,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         disabled={testingLLM}
                       >
                         {testingLLM ? <Loader2 size={13} className="spin" /> : <Zap size={13} />}
-                        <span>{testingLLM ? "测试中..." : "测试连通性"}</span>
+                        <span>{testingLLM ? "测试中..." : "测试连接"}</span>
                       </button>
                     </div>
 
@@ -1205,6 +1889,34 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             <div className="pf-onboard-test-err-text">
                               <strong>连接失败：{testResult.error || "未收到有效响应"}</strong>
                               <span>{selectedCliTestTip}</span>
+                              {testResult.need_auth && CLI_IDS.has(selectedProvider) && (
+                                <div className="pf-onboard-test-cta">
+                                  <button
+                                    type="button"
+                                    className="pf-pill-btn ai"
+                                    onClick={() =>
+                                      void startCLIAuthFlow(selectedProvider, { forceReauth: true })
+                                    }
+                                  >
+                                    <LogIn size={12} />
+                                    <span>立即拉起验证界面</span>
+                                  </button>
+                                </div>
+                              )}
+                              {testResult.need_install &&
+                                CLI_IDS.has(selectedProvider) &&
+                                detect?.clis?.[selectedProvider]?.can_auto_install && (
+                                  <div className="pf-onboard-test-cta">
+                                    <button
+                                      type="button"
+                                      className="pf-pill-btn ai"
+                                      onClick={() => void startCLIInstallFlow(selectedProvider)}
+                                    >
+                                      <Download size={12} />
+                                      <span>一键安装并登录</span>
+                                    </button>
+                                  </div>
+                                )}
                             </div>
                           </>
                         )}
@@ -1214,19 +1926,171 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 </div>
               )}
 
-              {/* ================= STEP 2: DESKTOP RESEARCH PET ================= */}
+              {/* ================= STEP 2: LOCAL STORAGE & DESKTOP PET ================= */}
               {step === 2 && (
                 <div className="pf-onboard-section">
+                  <div className="pf-onboard-grid">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className={`pf-onboard-card ${storageMode === "local" ? "selected" : ""}`}
+                      onClick={() => void handleSelectStorageMode("local")}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void handleSelectStorageMode("local");
+                        }
+                      }}
+                    >
+                      <div className="pf-onboard-card-top">
+                        <span className="pf-onboard-card-title">
+                          <HardDrive size={15} strokeWidth={1.9} />
+                          <span>仅存放在本地</span>
+                        </span>
+                        <span className={`pf-onboard-card-state ${storageMode === "local" ? "ok" : ""}`}>
+                          默认
+                        </span>
+                      </div>
+                      <p className="pf-onboard-card-desc">
+                        SQLite、向量索引与文献归档全部保存在本机，不依赖云端，不开放内网端口。
+                      </p>
+                      {settings?.storage?.data_dir && (
+                        <code className="pf-onboard-card-path">{settings.storage.data_dir}</code>
+                      )}
+                    </div>
+
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className={`pf-onboard-card ${storageMode === "local_with_gdrive" ? "selected" : ""}`}
+                      onClick={() => void handleSelectStorageMode("local_with_gdrive")}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void handleSelectStorageMode("local_with_gdrive");
+                        }
+                      }}
+                    >
+                      <div className="pf-onboard-card-top">
+                        <span className="pf-onboard-card-title">
+                          <Cloud size={15} strokeWidth={1.9} />
+                          <span>本地 + Google Drive 备份</span>
+                        </span>
+                        <span
+                          className={`pf-onboard-card-state ${
+                            settings?.storage?.gdrive_configured ? "ok" : ""
+                          }`}
+                        >
+                          {settings?.storage?.gdrive_configured ? "已配置" : "可选"}
+                        </span>
+                      </div>
+                      <p className="pf-onboard-card-desc">
+                        数据库仍在本地运行，额外支持通过 rclone 单向备份快照与 PDF/笔记到你的 Google Drive。
+                      </p>
+                    </div>
+                  </div>
+
+                  {storageMode === "local_with_gdrive" && (
+                    <form className="pf-onboard-config-panel" onSubmit={handleSaveGdriveStorage}>
+                      <div className="pf-onboard-env-bar">
+                        <div className="pf-onboard-env-chips">
+                          <span
+                            className={`pf-onboard-env-chip ${
+                              detect?.rclone_installed ? "ok" : "warn"
+                            }`}
+                          >
+                            <span
+                              className={`pf-onboard-live-dot ${
+                                detect?.rclone_installed ? "ok" : "warn"
+                              }`}
+                            />
+                            <span>rclone</span>
+                            <span className="pf-onboard-env-state">
+                              {detect?.rclone_installed ? "已安装" : "未安装"}
+                            </span>
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="pf-focus-inline-btn"
+                          onClick={() => void refreshDetect()}
+                          disabled={detecting}
+                        >
+                          <RefreshCw size={11} className={detecting ? "spin" : ""} />
+                          <span>刷新</span>
+                        </button>
+                      </div>
+
+                      <div className="pf-onboard-field">
+                        <label htmlFor="pf-gdrive-remote">rclone 远端路径</label>
+                        <input
+                          id="pf-gdrive-remote"
+                          type="text"
+                          placeholder="gdrive:PaperFlow（先在终端运行 rclone config 绑定）"
+                          value={gdriveRemote}
+                          onChange={(e) => setGdriveRemote(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="pf-onboard-action-row">
+                        <div className="pf-onboard-action-btns">
+                          <button
+                            type="submit"
+                            className="pf-pill-btn ai"
+                            disabled={savingStorage || !gdriveRemote.trim()}
+                          >
+                            {savingStorage ? (
+                              <Loader2 size={13} className="spin" />
+                            ) : (
+                              <Check size={13} />
+                            )}
+                            <span>{savingStorage ? "保存中..." : "保存远端路径"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pf-pill-btn"
+                            disabled={syncingDrive || !settings?.storage?.gdrive_configured}
+                            onClick={() => void handleRunGdriveSync(true)}
+                          >
+                            {syncingDrive ? (
+                              <Loader2 size={13} className="spin" />
+                            ) : (
+                              <Zap size={13} />
+                            )}
+                            <span>预检测试</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="pf-pill-btn"
+                            disabled={syncingDrive || !settings?.storage?.gdrive_configured}
+                            onClick={() => void handleRunGdriveSync(false)}
+                          >
+                            <Cloud size={13} />
+                            <span>立即备份</span>
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+
+                  {storageResult && (
+                    <div
+                      className={`pf-onboard-test-result ${storageResult.ok ? "ok" : "err"}`}
+                      role="status"
+                    >
+                      {storageResult.ok ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                      <span>{storageResult.message}</span>
+                    </div>
+                  )}
+
                   <div className={`pf-onboard-toggle-card ${petEnabled ? "active" : ""}`}>
                     <div className="pf-onboard-toggle-left">
                       <span className="pf-onboard-feature-icon" aria-hidden="true">
                         <Smile size={20} strokeWidth={1.9} />
                       </span>
                       <div className="pf-onboard-toggle-copy">
-                        <strong>启用桌面研究小宠物</strong>
-                        <p>
-                          一只轻盈的交互式研究伙伴，会随阅读、AI 思考与后台精读队列实时响应，也可随时拖拽或收起。
-                        </p>
+                        <strong>桌面研究小宠物</strong>
+                        <p>悬浮交互伙伴，可随时拖拽或隐藏。</p>
                       </div>
                     </div>
                     <button
@@ -1241,30 +2105,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       <span className="pf-focus-switch-thumb" />
                     </button>
                   </div>
-
-                  <div className="pf-onboard-feature-grid">
-                    <div className="pf-onboard-mini-card">
-                      <strong>实时状态陪伴</strong>
-                      <p>阅读论文、AI 问答思考或后台生成架构图时，小宠物会同步切换专注、思考与完成表情。</p>
-                    </div>
-                    <div className="pf-onboard-mini-card">
-                      <strong>自由拖拽与收纳</strong>
-                      <p>可拖动停靠在屏幕任意舒适位置，或一键收纳到边缘，永不遮挡正文与问答胶囊。</p>
-                    </div>
-                    <div className="pf-onboard-mini-card">
-                      <strong>多形态自由定制</strong>
-                      <p>支持点击切换多种外观形态与配色；关闭后界面完全隐藏小宠物，保持极致零干扰阅读。</p>
-                    </div>
-                  </div>
-
-                  {!petEnabled && (
-                    <div className="pf-onboard-hint-box calm">
-                      <Smile size={14} />
-                      <span>
-                        已关闭桌面研究小宠物，PaperFlow 将保持极简专注的纯阅读界面。之后随时可在左上角「设置」中重新开启。
-                      </span>
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -1277,10 +2117,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         <Radio size={20} strokeWidth={1.9} />
                       </span>
                       <div className="pf-onboard-toggle-copy">
-                        <strong>开启 X (Twitter) 前沿账号与主题追踪</strong>
-                        <p>
-                          通过本机免费自托管 RSSHub 抓取顶会作者、机器人实验室与一线研究者的最新技术帖。
-                        </p>
+                        <strong>追踪 X (Twitter)</strong>
+                        <p>通过本地 RSSHub 或 X API 抓取关注账号。</p>
                       </div>
                     </div>
                     <button
@@ -1297,17 +2135,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   </div>
 
                   {!xEnabled ? (
-                    <div className="pf-onboard-hint-box calm">
-                      <CheckCircle2 size={15} />
-                      <div>
-                        <strong>不配置 X 也可完整使用 PaperFlow</strong>
-                        <p style={{ margin: "4px 0 0" }}>
-                          arXiv 每日新论文、Hugging Face Daily Papers、顶级实验室官方博客（Physical
-                          Intelligence、DeepMind、NVIDIA 等）以及 GitHub Releases
-                          均已开箱即用。未来想追踪 X 动态时，随时从左上角「设置」重新开启即可。
-                        </p>
-                      </div>
-                    </div>
+                    <p className="pf-onboard-quiet-note">
+                      已关闭，仅抓取 arXiv、Hugging Face、博客与 GitHub。
+                    </p>
                   ) : (
                     <>
                       {/* Live Environment Status Chips */}
@@ -1317,14 +2147,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             <span className={`pf-onboard-live-dot ${dockerReady ? "ok" : "warn"}`} />
                             <span>Docker</span>
                             <span className="pf-onboard-env-state">
-                              {dockerReady ? "已就绪" : "未安装"}
+                              {dockerReady ? "就绪" : "未安装"}
                             </span>
                           </span>
                           <span className={`pf-onboard-env-chip ${rsshubOnline ? "ok" : ""}`}>
                             <span className={`pf-onboard-live-dot ${rsshubOnline ? "ok" : "muted"}`} />
-                            <span>
-                              本地 RSSHub ({(rsshubBaseUrl || "127.0.0.1:1200").replace(/^https?:\/\//, "")})
-                            </span>
+                            <span>RSSHub</span>
                             <span className="pf-onboard-env-state">
                               {rsshubOnline ? "运行中" : "未启动"}
                             </span>
@@ -1333,9 +2161,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             <span
                               className={`pf-onboard-live-dot ${rsshubTokenReady ? "ok" : "warn"}`}
                             />
-                            <span>X auth_token</span>
+                            <span>auth_token</span>
                             <span className="pf-onboard-env-state">
-                              {rsshubTokenReady ? "已导入" : "待导入"}
+                              {rsshubTokenReady ? "已导入" : "未导入"}
                             </span>
                           </span>
                         </div>
@@ -1346,68 +2174,66 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           disabled={detecting}
                         >
                           <RefreshCw size={11} className={detecting ? "spin" : ""} />
-                          <span>刷新状态</span>
+                          <span>刷新</span>
                         </button>
                       </div>
 
-                      {/* Step-by-Step Cookie Import Guide */}
-                      <div className="pf-onboard-guide-card">
-                        <div className="pf-onboard-guide-head">
-                          <Shield size={14} />
-                          <strong>免费本地 RSSHub + Cookie auth_token 导入指南</strong>
-                        </div>
-                        <ol className="pf-onboard-steps-list">
-                          <li>
-                            <span className="pf-step-num">1</span>
-                            <span>
-                              建议准备一个 X 小号，在浏览器登录 <code>https://x.com</code>
-                            </span>
-                          </li>
-                          <li>
-                            <span className="pf-step-num">2</span>
-                            <span>
-                              按 <kbd className="pf-kbd inline">F12</kbd> 打开开发者工具 →{" "}
-                              <strong>Application</strong>（应用）→ <strong>Cookies</strong> →{" "}
-                              <code>https://x.com</code>
-                            </span>
-                          </li>
-                          <li>
-                            <span className="pf-step-num">3</span>
-                            <span>
-                              找到名为 <code>auth_token</code> 的条目，复制其 <strong>Value</strong>
-                              （约 40 位十六进制字符，无需账号密码）
-                            </span>
-                          </li>
-                          <li>
-                            <span className="pf-step-num">4</span>
-                            <span>
-                              粘贴到下方输入框，点击「保存 Token 并启动本地 RSSHub」（仅写入本机{" "}
-                              <code>deploy/rsshub/.env</code>，权限 <code>600</code>，绝不上传云端或仓库）
-                            </span>
-                          </li>
-                        </ol>
+                      {/* Concise Collapsible Cookie Import Steps (open by default only when unconfigured) */}
+                      <div className="pf-onboard-disclosure">
+                        <button
+                          type="button"
+                          className="pf-onboard-disclosure-btn"
+                          aria-expanded={showCookieGuide}
+                          onClick={() => setShowCookieGuide((v) => !v)}
+                        >
+                          <ChevronDown
+                            size={14}
+                            className={`pf-onboard-chev ${showCookieGuide ? "open" : ""}`}
+                          />
+                          <span>如何获取 auth_token</span>
+                        </button>
+                        {showCookieGuide && (
+                          <div className="pf-onboard-disclosure-body">
+                            <ol className="pf-onboard-steps-list">
+                              <li>
+                                <span className="pf-step-num">1</span>
+                                <span>
+                                  浏览器登录 <code>x.com</code>
+                                </span>
+                              </li>
+                              <li>
+                                <span className="pf-step-num">2</span>
+                                <span>
+                                  <kbd className="pf-kbd inline">F12</kbd> →{" "}
+                                  <strong>Application</strong> → <strong>Cookies</strong> →{" "}
+                                  <code>https://x.com</code>
+                                </span>
+                              </li>
+                              <li>
+                                <span className="pf-step-num">3</span>
+                                <span>
+                                  复制 <code>auth_token</code> 的 <strong>Value</strong> 粘贴至下方
+                                </span>
+                              </li>
+                            </ol>
+                          </div>
+                        )}
                       </div>
 
                       {/* Local RSSHub Form */}
                       <form className="pf-onboard-config-panel" onSubmit={handleConfigureRSSHub}>
                         <div className="pf-onboard-field">
                           <div className="pf-onboard-field-head">
-                            <label htmlFor="pf-x-auth-token">X Cookie auth_token</label>
+                            <label htmlFor="pf-x-auth-token">auth_token</label>
                             {rsshubTokenReady && (
-                              <span className="pf-onboard-saved-hint">
-                                已导入本机，留空可沿用当前 Token
-                              </span>
+                              <span className="pf-onboard-saved-hint">已导入</span>
                             )}
                           </div>
                           <div className="pf-onboard-input-wrap">
                             <input
                               id="pf-x-auth-token"
                               type={showXToken ? "text" : "password"}
-                              placeholder={
-                                rsshubTokenReady
-                                  ? "已配置 auth_token（留空保持不变，或粘贴新值更新）"
-                                  : "粘贴约 40 位十六进制 auth_token..."
-                              }
+                              placeholder={rsshubTokenReady ? "留空保持不变" : "粘贴 auth_token"}
                               value={xAuthToken}
                               onChange={(e) => setXAuthToken(e.target.value)}
                             />
@@ -1424,7 +2250,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
                         <div className="pf-onboard-form-two">
                           <div className="pf-onboard-field">
-                            <label htmlFor="pf-x-proxy">代理地址 PROXY_URI（可选）</label>
+                            <label htmlFor="pf-x-proxy">代理（可选）</label>
                             <input
                               id="pf-x-proxy"
                               type="text"
@@ -1434,7 +2260,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             />
                           </div>
                           <div className="pf-onboard-field">
-                            <label htmlFor="pf-rsshub-url">RSSHub 服务地址</label>
+                            <label htmlFor="pf-rsshub-url">RSSHub 地址</label>
                             <input
                               id="pf-rsshub-url"
                               type="text"
@@ -1451,10 +2277,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             checked={startDocker}
                             onChange={(e) => setStartDocker(e.target.checked)}
                           />
-                          <span>
-                            同时通过 Docker Compose 启动/重启本地 RSSHub
-                            {!dockerReady ? "（未检测到 Docker，可先仅保存配置）" : ""}
-                          </span>
+                          <span>启动 / 重启本地 Docker RSSHub</span>
                         </label>
 
                         <div className="pf-onboard-action-row">
@@ -1473,8 +2296,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                 {savingRSSHub
                                   ? "配置中..."
                                   : startDocker
-                                    ? "保存 Token 并启动本地 RSSHub"
-                                    : "保存 Token 并配置 RSSHub"}
+                                    ? "保存并启动 RSSHub"
+                                    : "保存配置"}
                               </span>
                             </button>
                             {rsshubResult?.ok && onTriggerSync && (
@@ -1515,33 +2338,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         )}
                       </form>
 
-                      {/* Manual CLI Command Snippet */}
-                      <div className="pf-onboard-manual-cmd">
-                        <span className="pf-meta-muted">也可在终端手动导入：</span>
-                        <div className="pf-onboard-cmd-row">
-                          <code className="pf-onboard-cmd">
-                            ./deploy/rsshub/set-x-token.sh &lt;YOUR_AUTH_TOKEN&gt;
-                          </code>
-                          <button
-                            type="button"
-                            className="pf-onboard-copy-btn"
-                            onClick={() =>
-                              void handleCopy(
-                                "rsshub-script",
-                                "./deploy/rsshub/set-x-token.sh <YOUR_AUTH_TOKEN>"
-                              )
-                            }
-                          >
-                            {copiedKey === "rsshub-script" ? (
-                              <Check size={11} />
-                            ) : (
-                              <Copy size={11} />
-                            )}
-                            <span>{copiedKey === "rsshub-script" ? "已复制" : "复制"}</span>
-                          </button>
-                        </div>
-                      </div>
-
                       {/* Collapsible Official X API v2 Bearer Token */}
                       <div className="pf-onboard-disclosure">
                         <button
@@ -1554,7 +2350,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             size={14}
                             className={`pf-onboard-chev ${showXApiSection ? "open" : ""}`}
                           />
-                          <span>或者使用官方 X API v2 Bearer Token</span>
+                          <span>X API v2 Bearer Token</span>
                           {settings?.x.has_x_bearer_token && (
                             <span className="pf-onboard-badge green">已配置</span>
                           )}
@@ -1562,7 +2358,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         {showXApiSection && (
                           <div className="pf-onboard-disclosure-body">
                             <div className="pf-onboard-field">
-                              <label htmlFor="pf-x-bearer">X API v2 Bearer Token</label>
                               <div className="pf-onboard-inline-submit">
                                 <div className="pf-onboard-input-wrap" style={{ flex: 1 }}>
                                   <input
@@ -1570,8 +2365,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                     type={showXBearer ? "text" : "password"}
                                     placeholder={
                                       settings?.x.has_x_bearer_token
-                                        ? "已保存 Bearer Token，粘贴新值可覆盖"
-                                        : "粘贴官方 X Developer Portal 的 Bearer Token..."
+                                        ? "留空保持不变"
+                                        : "Bearer Token"
                                     }
                                     value={xBearerToken}
                                     onChange={(e) => setXBearerToken(e.target.value)}
@@ -1596,7 +2391,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                   ) : (
                                     <KeyRound size={12} />
                                   )}
-                                  <span>保存 Token</span>
+                                  <span>保存</span>
                                 </button>
                               </div>
                             </div>
@@ -1650,7 +2445,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 disabled={completing || savingLLM}
               >
                 {completing ? <Loader2 size={13} className="spin" /> : <Check size={14} />}
-                <span>{isFirstRun ? "完成并进入 PaperFlow" : "完成并保存"}</span>
+                <span>{isFirstRun ? "完成" : "保存"}</span>
               </button>
             )}
           </div>

@@ -2,15 +2,22 @@
   "name": "paperflow-desktop",
   "productName": "PaperFlow",
   "version": "1.0.0",
-  "description": "PaperFlow — Frontier Robotics & AI Research Reader",
-  "homepage": "https://paperflow.app",
+  "description": "PaperFlow — Standalone Local-First Robotics & AI Research App (macOS & Linux Ubuntu)",
+  "homepage": "https://github.com/BradKKKKKang/PaperFlow",
   "main": "main.js",
   "author": "PaperFlow",
   "license": "MIT",
   "scripts": {
-    "start": "electron .",
-    "pack": "electron-builder --linux dir",
-    "dist:linux": "electron-builder --linux AppImage deb"
+    "prepare:renderer": "node scripts/prepare_renderer.js --build",
+    "start": "node scripts/prepare_renderer.js && electron .",
+    "pack:linux": "node scripts/prepare_renderer.js --build && electron-builder --linux dir",
+    "pack:mac": "node scripts/prepare_renderer.js --build && electron-builder --mac dir",
+    "dist:linux": "node scripts/prepare_renderer.js --build && electron-builder --linux AppImage deb",
+    "dist:ubuntu": "npm run dist:linux",
+    "dist:mac": "node scripts/prepare_renderer.js --build && electron-builder --mac dmg zip",
+    "dist:mac:arm64": "node scripts/prepare_renderer.js --build && electron-builder --mac dmg zip --arm64",
+    "dist:mac:x64": "node scripts/prepare_renderer.js --build && electron-builder --mac dmg zip --x64",
+    "dist:current": "node scripts/prepare_renderer.js --build && electron-builder"
   },
   "devDependencies": {
     "electron": "31.7.7",
@@ -27,10 +34,41 @@
       "main.js",
       "preload.js",
       "offline.html",
-      "settings.html",
+      "renderer/**/*",
       "assets/**/*",
       "package.json"
     ],
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.education",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "darkModeSupport": true,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "PaperFlow-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "PaperFlow ${version}",
+      "window": {
+        "width": 540,
+        "height": 380
+      }
+    },
     "linux": {
       "target": [
         "AppImage",
@@ -43,17 +81,17 @@
       "desktop": {
         "Name": "PaperFlow",
         "GenericName": "Robotics & AI Research Reader",
-        "Comment": "Local-first Frontier Robotics & AI Paper Intelligence",
+        "Comment": "Standalone Local Frontier Robotics & AI Research App",
         "StartupWMClass": "PaperFlow",
         "Keywords": "paper;arxiv;robotics;ai;research;reader;"
       }
     },
     "appImage": {
-      "artifactName": "PaperFlow-${version}-x86_64.AppImage"
+      "artifactName": "PaperFlow-${version}-ubuntu-${arch}.AppImage"
     },
     "deb": {
       "packageName": "paperflow-desktop",
-      "artifactName": "paperflow_${version}_amd64.deb",
+      "artifactName": "paperflow_${version}_ubuntu_${arch}.deb",
       "depends": [
         "libgtk-3-0",
         "libnotify4",

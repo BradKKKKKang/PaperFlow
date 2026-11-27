@@ -22,7 +22,7 @@ def _slugify(text: str, max_len: int = 48) -> str:
 
 
 class ArchiveManager:
-    """Manages local per-item archive directories and optional 30TB Google Drive sync via rclone."""
+    """Manages local per-item archive directories and optional Google Drive backup via rclone."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -121,16 +121,19 @@ class ArchiveManager:
         return tar_path
 
     def sync_to_gdrive(self, repo: SQLiteRepository | None = None, dry_run: bool = False) -> dict:
-        """One-way copy local archive + DB snapshot to 30TB Google Drive via rclone."""
+        """One-way copy local archive + DB snapshot to an optional user-configured Google Drive via rclone."""
         rclone_bin = shutil.which("rclone")
         remote = self.settings.env.gdrive_rclone_remote.strip()
+        if not remote:
+            return {
+                "ok": False,
+                "reason": "当前为仅本地存储模式（未配置 Google Drive remote）。如需开启，请在设置中选择 Google Drive 备份或在 .env 配置 GDRIVE_RCLONE_REMOTE。",
+            }
         if not rclone_bin:
             return {
                 "ok": False,
-                "reason": "rclone is not installed. Install via `curl https://rclone.org/install.sh | sudo bash` and run `rclone config` to add remote `gdrive`.",
+                "reason": "未检测到 rclone。请先安装 rclone（https://rclone.org/install/）并运行 `rclone config` 配置 Google Drive 远端。",
             }
-        if not remote:
-            return {"ok": False, "reason": "GDRIVE_RCLONE_REMOTE is empty in .env"}
 
         snapshot_path = None
         if repo is not None and not dry_run:

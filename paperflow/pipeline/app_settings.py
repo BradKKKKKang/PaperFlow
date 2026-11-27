@@ -14,6 +14,12 @@ import httpx
 import yaml
 
 from paperflow.config import Settings
+from paperflow.llm.cli_auth import (
+    CLI_PROVIDER_SPECS,
+    detect_all_clis,
+    find_cli_binary,
+    probe_cli_auth_status,
+)
 from paperflow.llm.client import CLI_PROVIDERS, VALID_PROVIDERS, LLMClient
 from paperflow.storage.sqlite_repo import SQLiteRepository
 
@@ -21,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 APP_SETTINGS_META_KEY = "paperflow_app_settings_v1"
 DEFAULT_RSSHUB_URL = "http://127.0.0.1:1200"
+VALID_STORAGE_MODES = ("local", "local_with_gdrive")
 
 
 def _mask_secret(val: str) -> str:
@@ -200,6 +207,17 @@ class AppSettingsManager:
             stored["rsshub_base_url"] if "rsshub_base_url" in stored else (env.rsshub_base_url or "")
         ).strip()
 
+        gdrive_rclone_remote = str(
+            stored["gdrive_rclone_remote"]
+            if "gdrive_rclone_remote" in stored
+            else (env.gdrive_rclone_remote or "")
+        ).strip()
+        raw_storage_mode = str(stored.get("storage_mode") or "").strip().lower()
+        if raw_storage_mode in VALID_STORAGE_MODES:
+            storage_mode = raw_storage_mode
+        else:
+            storage_mode = "local_with_gdrive" if gdrive_rclone_remote else "local"
+
         return {
             "onboarding_completed": onboarding_completed,
             "pet_enabled": pet_enabled,
@@ -211,6 +229,8 @@ class AppSettingsManager:
             "openai_base_url": openai_base_url,
             "cli_bin": cli_bin,
             "rsshub_base_url": rsshub_base_url,
+            "storage_mode": storage_mode,
+            "gdrive_rclone_remote": gdrive_rclone_remote,
         }
 
     def get_llm_runtime_overrides(self) -> dict[str, Any]:
@@ -238,6 +258,12 @@ class AppSettingsManager:
             if social_cfg is not None:
                 social_cfg.rsshub_base_url = url
 
+        eff = self.load_effective()
+        if eff["storage_mode"] == "local_with_gdrive":
+            self.settings.env.gdrive_rclone_remote = eff["gdrive_rclone_remote"]
+        elif "storage_mode" in stored:
+            self.settings.env.gdrive_rclone_remote = ""
+
     def is_rsshub_token_configured(self) -> bool:
         return bool(_read_env_file_value(self.rsshub_env_path, "TWITTER_AUTH_TOKEN"))
 
@@ -253,45 +279,21 @@ class AppSettingsManager:
             return False
 
     def detect_environment(self) -> dict[str, Any]:
-        """Probe locally installed AI CLIs, Docker, and local RSSHub connectivity."""
+        """Probe locally installed AI CLIs (including login status), Docker, rclone, and local RSSHub connectivity."""
         env = self.settings.env
-        home_local = Path.home() / ".local" / "bin"
-
-        claude_path = _probe_binary([env.claude_bin, "claude", str(home_local / "claude")])
-        codex_path = _probe_binary([env.codex_bin, "codex", str(home_local / "codex")])
-        gemini_path = _probe_binary([env.gemini_cli_bin, "gemini", str(home_local / "gemini")])
-        agy_path = _probe_binary([env.agy_bin, str(home_local / "agy"), "agy"])
+        clis = detect_all_clis(env, probe_auth=True)
 
         eff = self.load_effective()
         rsshub_url = (eff["rsshub_base_url"] or env.rsshub_base_url or DEFAULT_RSSHUB_URL).strip().rstrip("/")
         docker_installed = shutil.which("docker") is not None
+        rclone_installed = shutil.which("rclone") is not None
         token_configured = self.is_rsshub_token_configured()
         reachable = self._probe_rsshub(rsshub_url, timeout=1.5)
 
         return {
-            "clis": {
-                "claude_code": {
-                    "installed": bool(claude_path),
-                    "path": claude_path,
-                    "hint": "claude login",
-                },
-                "codex_cli": {
-                    "installed": bool(codex_path),
-                    "path": codex_path,
-                    "hint": "codex login",
-                },
-                "gemini_cli": {
-                    "installed": bool(gemini_path),
-                    "path": gemini_path,
-                    "hint": "gemini",
-                },
-                "agy_cli": {
-                    "installed": bool(agy_path),
-                    "path": agy_path,
-                    "hint": "agy",
-                },
-            },
+            "clis": clis,
             "docker_installed": docker_installed,
+            "rclone_installed": rclone_installed,
             "rsshub_reachable": reachable,
             "rsshub_token_configured": token_configured,
             "rsshub_base_url": rsshub_url,
@@ -302,12 +304,15 @@ class AppSettingsManager:
         _ = llm
         eff = self.load_effective()
         rsshub_url = (eff["rsshub_base_url"] or self.settings.env.rsshub_base_url).strip()
+        gdrive_configured = bool(eff["storage_mode"] == "local_with_gdrive" and eff["gdrive_rclone_remote"])
         return {
             "onboarding_completed": bool(eff["onboarding_completed"]),
             "pet_enabled": bool(eff["pet_enabled"]),
             "x_enabled": bool(eff["x_enabled"]),
             "rsshub_configured": bool(rsshub_url),
             "x_api_configured": bool(self.settings.env.x_bearer_token.strip()),
+            "storage_mode": str(eff["storage_mode"]),
+            "gdrive_configured": gdrive_configured,
         }
 
     def get_app_settings(self, llm: LLMClient) -> dict[str, Any]:
@@ -315,6 +320,7 @@ class AppSettingsManager:
         eff = self.load_effective()
         info = llm.provider_info()
         env = self.settings.env
+        gdrive_configured = bool(eff["storage_mode"] == "local_with_gdrive" and eff["gdrive_rclone_remote"])
         return {
             "onboarding_completed": bool(eff["onboarding_completed"]),
             "pet_enabled": bool(eff["pet_enabled"]),
@@ -347,6 +353,15 @@ class AppSettingsManager:
                 "has_x_bearer_token": bool(env.x_bearer_token.strip()),
                 "rsshub_token_configured": self.is_rsshub_token_configured(),
             },
+            "storage": {
+                "mode": str(eff["storage_mode"]),
+                "data_dir": str(self.settings.data_dir),
+                "sqlite_path": str(self.settings.sqlite_path),
+                "lancedb_dir": str(self.settings.lancedb_dir),
+                "archive_dir": str(self.settings.archive_dir),
+                "gdrive_rclone_remote": str(eff["gdrive_rclone_remote"]),
+                "gdrive_configured": gdrive_configured,
+            },
         }
 
     def save_llm_settings(self, llm: LLMClient, payload: dict[str, Any]) -> dict[str, Any]:
@@ -358,12 +373,43 @@ class AppSettingsManager:
         stored = self._load_raw_stored()
         prev_provider = str(stored.get("llm_provider") or self.settings.env.paperflow_llm_provider or "auto").strip().lower()
         provider_changed = prev_provider != provider
+
+        api_key = str(payload.get("api_key") or "").strip()
+        req_base_url = str(payload.get("base_url") or "").strip() if payload.get("base_url") is not None else None
+        req_cli_bin = str(payload.get("cli_bin") or "").strip() if payload.get("cli_bin") is not None else None
+
+        # Pre-flight validation so users never silently fall back to "未配置 AI"
+        resolved_cli_path = ""
+        if provider in CLI_PROVIDERS:
+            explicit_bin = req_cli_bin if req_cli_bin is not None else ("" if provider_changed else str(stored.get("cli_bin") or "").strip())
+            found = find_cli_binary(provider, explicit_bin=explicit_bin, settings_env=self.settings.env)
+            if not found:
+                disp = CLI_PROVIDER_SPECS.get(provider, {}).get("display_name", provider)
+                raise ValueError(
+                    f"本机尚未检测到 {disp}，请先点击「自动安装并登录」或在高级参数中指定 CLI 路径。"
+                )
+            resolved_cli_path = found
+        elif provider == "openai_api":
+            if not (api_key or self.settings.env.openai_api_key.strip()):
+                raise ValueError("请先填写 OpenAI API Key。")
+        elif provider == "anthropic_api":
+            if not (api_key or self.settings.env.anthropic_api_key.strip()):
+                raise ValueError("请先填写 Anthropic API Key。")
+        elif provider == "gemini_api":
+            if not (api_key or self.settings.env.gemini_api_key.strip()):
+                raise ValueError("请先填写 Gemini API Key。")
+        elif provider == "openai_compatible":
+            eff_base = req_base_url if req_base_url is not None else (
+                str(stored.get("openai_base_url") or self.settings.env.openai_base_url or "").strip()
+            )
+            if not eff_base:
+                raise ValueError("请先填写 OpenAI 兼容接口的 Base URL（如 http://127.0.0.1:11434/v1）。")
+
         stored["llm_provider"] = provider
 
         env_updates: dict[str, str] = {"PAPERFLOW_LLM_PROVIDER": provider}
         self.settings.env.paperflow_llm_provider = provider
 
-        api_key = str(payload.get("api_key") or "").strip()
         if api_key:
             if provider == "gemini_api" or (provider == "auto" and api_key.startswith("AIza")):
                 env_updates["GEMINI_API_KEY"] = api_key
@@ -375,15 +421,19 @@ class AppSettingsManager:
                 env_updates["OPENAI_API_KEY"] = api_key
                 self.settings.env.openai_api_key = api_key
 
-        if payload.get("base_url") is not None:
-            clean_base = str(payload.get("base_url") or "").strip()
-            stored["openai_base_url"] = clean_base
-            self.settings.env.openai_base_url = clean_base
-            if clean_base or provider in ("openai_api", "openai_compatible"):
-                env_updates["OPENAI_BASE_URL"] = clean_base
+        if req_base_url is not None:
+            stored["openai_base_url"] = req_base_url
+            self.settings.env.openai_base_url = req_base_url
+            if req_base_url or provider in ("openai_api", "openai_compatible"):
+                env_updates["OPENAI_BASE_URL"] = req_base_url
+        elif provider_changed and provider == "openai_api":
+            # Prevent a stale Ollama/DeepSeek base URL from hijacking official OpenAI API
+            stored["openai_base_url"] = ""
+            self.settings.env.openai_base_url = ""
+            env_updates["OPENAI_BASE_URL"] = ""
 
-        if payload.get("cli_bin") is not None:
-            clean_bin = str(payload.get("cli_bin") or "").strip()
+        if req_cli_bin is not None:
+            clean_bin = req_cli_bin
             stored["cli_bin"] = clean_bin
             if clean_bin and provider in CLI_PROVIDERS:
                 if provider == "claude_code":
@@ -435,10 +485,13 @@ class AppSettingsManager:
         _upsert_env_file(self.env_path, env_updates)
         llm.apply_runtime_config(self.get_llm_runtime_overrides())
 
-        return {
+        result: dict[str, Any] = {
             "ok": True,
             "llm": llm.provider_info(),
         }
+        if provider in CLI_PROVIDERS and resolved_cli_path:
+            result["auth"] = probe_cli_auth_status(provider, resolved_cli_path)
+        return result
 
     def test_llm_settings(
         self,
@@ -471,6 +524,8 @@ class AppSettingsManager:
                 temp_overrides["tier2_model"] = ""
                 temp_overrides["deep_model"] = ""
                 temp_overrides["cli_bin"] = ""
+                if provider == "openai_api" and "base_url" not in clean_payload:
+                    temp_overrides["openai_base_url"] = ""
 
         if "base_url" in clean_payload:
             temp_overrides["openai_base_url"] = str(clean_payload["base_url"]).strip()
@@ -492,6 +547,37 @@ class AppSettingsManager:
                 temp_overrides["anthropic_api_key"] = api_key
             elif target_provider in ("openai_api", "openai_compatible"):
                 temp_overrides["openai_api_key"] = api_key
+
+        if target_provider in CLI_PROVIDERS:
+            cli_path = find_cli_binary(
+                target_provider,
+                explicit_bin=str(temp_overrides.get("cli_bin") or ""),
+                settings_env=self.settings.env,
+            )
+            disp = str(CLI_PROVIDER_SPECS.get(target_provider, {}).get("display_name") or target_provider)
+            if not cli_path:
+                return {
+                    "ok": False,
+                    "provider": target_provider,
+                    "display_name": disp,
+                    "latency_ms": 0,
+                    "reply": "",
+                    "error": f"本机尚未检测到 {disp}，请点击一键安装或指定 CLI 路径。",
+                    "need_install": True,
+                    "need_auth": False,
+                }
+            probe = probe_cli_auth_status(target_provider, cli_path)
+            if probe.get("logged_in") is False:
+                return {
+                    "ok": False,
+                    "provider": target_provider,
+                    "display_name": disp,
+                    "latency_ms": 0,
+                    "reply": "",
+                    "error": f"{disp} 尚未登录，请点击「立即验证登录」自动打开验证页面。",
+                    "need_install": False,
+                    "need_auth": True,
+                }
 
         temp_client = LLMClient(self.settings, runtime_overrides=temp_overrides)
         return temp_client.test_connection()
@@ -521,6 +607,46 @@ class AppSettingsManager:
         self._save_raw_stored(stored)
         return {
             "ok": True,
+            "app_settings": self.get_health_summary(llm),
+        }
+
+    def save_storage_settings(
+        self,
+        llm: LLMClient,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Choose between local-only storage (default) and local storage + optional Google Drive backup (rclone)."""
+        mode = str(payload.get("mode") or "").strip().lower()
+        if mode not in VALID_STORAGE_MODES:
+            raise ValueError(f"Unsupported storage mode: {mode!r} (expected 'local' or 'local_with_gdrive')")
+
+        stored = self._load_raw_stored()
+        stored["storage_mode"] = mode
+
+        if mode == "local":
+            if payload.get("gdrive_rclone_remote") is not None:
+                stored["gdrive_rclone_remote"] = str(payload.get("gdrive_rclone_remote") or "").strip()
+            self.settings.env.gdrive_rclone_remote = ""
+            if self.env_path.is_file() and _read_env_file_value(self.env_path, "GDRIVE_RCLONE_REMOTE"):
+                _upsert_env_file(self.env_path, {"GDRIVE_RCLONE_REMOTE": ""})
+        else:
+            raw_remote = (
+                str(payload.get("gdrive_rclone_remote") or "").strip()
+                if payload.get("gdrive_rclone_remote") is not None
+                else str(stored.get("gdrive_rclone_remote") or self.settings.env.gdrive_rclone_remote or "").strip()
+            )
+            if not raw_remote:
+                raise ValueError("启用 Google Drive 备份时请填写 rclone 远端路径（如 gdrive:PaperFlow）")
+            if ":" not in raw_remote:
+                raise ValueError("rclone 远端格式应为 <remote>:<path>（例如 gdrive:PaperFlow）")
+            stored["gdrive_rclone_remote"] = raw_remote
+            self.settings.env.gdrive_rclone_remote = raw_remote
+            _upsert_env_file(self.env_path, {"GDRIVE_RCLONE_REMOTE": raw_remote})
+
+        self._save_raw_stored(stored)
+        return {
+            "ok": True,
+            "storage": self.get_app_settings(llm)["storage"],
             "app_settings": self.get_health_summary(llm),
         }
 
@@ -623,7 +749,7 @@ class AppSettingsManager:
                 ok = False
                 message = (
                     "已保存 RSSHub 配置，但未找到 deploy/rsshub/docker-compose.yml。"
-                    "请确认仓库完整性或手动填写远程 RSSHub 地址。"
+                    "请确认仓库完整性或检查本机 RSSHub 地址。"
                 )
             else:
                 try:

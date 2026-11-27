@@ -1,13 +1,15 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+const runtime = ipcRenderer.sendSync("pf:get-runtime-config") || {};
+
 contextBridge.exposeInMainWorld("paperflowDesktop", {
   isDesktop: true,
-  platform: process.platform,
-  getConfig: () => ipcRenderer.invoke("pf:get-config"),
-  setServerUrl: (url) => ipcRenderer.invoke("pf:set-server-url", url),
-  testServer: (url) => ipcRenderer.invoke("pf:test-server", url),
-  retryConnect: () => ipcRenderer.invoke("pf:retry-connect"),
+  platform: runtime.platform || process.platform,
+  apiBaseUrl: runtime.apiBaseUrl || "",
+  apiToken: runtime.apiToken || "",
+  getLocalStatus: () => ipcRenderer.invoke("pf:get-local-status"),
+  restartBackend: () => ipcRenderer.invoke("pf:restart-backend"),
+  selectRepoRoot: () => ipcRenderer.invoke("pf:select-repo-root"),
+  openDataDir: () => ipcRenderer.invoke("pf:open-data-dir"),
   openExternal: (url) => ipcRenderer.invoke("pf:open-external", url),
-  openSettings: () => ipcRenderer.invoke("pf:open-settings"),
-  closeSettings: () => ipcRenderer.invoke("pf:close-settings"),
 });

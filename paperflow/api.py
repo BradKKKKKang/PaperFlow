@@ -1,19 +1,21 @@
 from __future__ import annotations
 
+import hmac
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from paperflow.config import Settings, load_settings
 from paperflow.connectors.notion import NotionConnector
 from paperflow.connectors.obsidian import ObsidianConnector
+from paperflow.llm.cli_auth import CLIAuthSessionManager
 from paperflow.llm.client import LLMClient
 from paperflow.llm.embeddings import build_embedder
 from paperflow.pipeline.app_settings import AppSettingsManager
@@ -46,16 +48,6 @@ from paperflow.storage.lancedb_store import LanceDBStore
 from paperflow.storage.sqlite_repo import SQLiteRepository
 
 logger = logging.getLogger(__name__)
-
-
-def _compute_ui_version(root_dir: Path) -> str:
-    """Return a lightweight fingerprint for the built web frontend bundle."""
-    index_html = root_dir / "web" / "dist" / "index.html"
-    try:
-        st = index_html.stat()
-        return f"{st.st_mtime_ns}-{st.st_size}"
-    except OSError:
-        return ""
 
 
 def _strip_heavy_list_fields(item_dict: dict) -> dict:
@@ -100,6 +92,7 @@ class AppState:
         self.settings = settings
         self.repo = SQLiteRepository(settings.sqlite_path)
         self.app_settings = AppSettingsManager(settings, self.repo)
+        self.cli_auth = CLIAuthSessionManager()
         self.embedder = build_embedder(settings)
         self.vector_store = LanceDBStore(settings.lancedb_dir, self.embedder)
         self.llm = LLMClient(
@@ -353,10 +346,30 @@ class LLMTestRequest(BaseModel):
     deep_model: str | None = None
 
 
+class CLIAuthStartRequest(BaseModel):
+    provider: str
+    cli_bin: str | None = None
+    force_reauth: bool = False
+    method: Literal["browser", "device_auth"] = "browser"
+
+
+class CLIAuthInputRequest(BaseModel):
+    code: str
+
+
+class CLIInstallRequest(BaseModel):
+    provider: str
+
+
 class PreferencesRequest(BaseModel):
     pet_enabled: bool | None = None
     x_enabled: bool | None = None
     onboarding_completed: bool | None = None
+
+
+class StorageSettingsRequest(BaseModel):
+    mode: Literal["local", "local_with_gdrive"]
+    gdrive_rclone_remote: str | None = None
 
 
 class RSSHubConfigureRequest(BaseModel):
@@ -373,9 +386,16 @@ class CompleteOnboardingRequest(BaseModel):
     x_enabled: bool | None = None
 
 
-def create_app(root_dir: Path | None = None, enable_scheduler: bool = True) -> FastAPI:
+def create_app(
+    root_dir: Path | None = None,
+    enable_scheduler: bool = True,
+    ipc_token: str | None = None,
+) -> FastAPI:
     settings = load_settings(root_dir=root_dir)
     state = AppState(settings)
+    expected_ipc_token = (
+        ipc_token if ipc_token is not None else os.getenv("PAPERFLOW_IPC_TOKEN", "")
+    ).strip()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -394,17 +414,32 @@ def create_app(root_dir: Path | None = None, enable_scheduler: bool = True) -> F
         try:
             yield
         finally:
+            state.cli_auth.shutdown_all()
             if enable_scheduler:
                 state.deep_read_queue.stop(wait=True, timeout=5.0)
             if scheduler:
                 scheduler.shutdown(wait=False)
 
-    app = FastAPI(title="PaperFlow Local API", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="PaperFlow Desktop Local Engine", version="0.3.0", lifespan=lifespan)
     app.state.paperflow = state
+
+    if expected_ipc_token:
+        @app.middleware("http")
+        async def _verify_desktop_ipc_token(request: Request, call_next):
+            if request.method != "OPTIONS" and request.url.path.startswith("/api/"):
+                provided = request.headers.get("X-PaperFlow-Token", "")
+                if not hmac.compare_digest(provided, expected_ipc_token):
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "Unauthorized local IPC request"},
+                    )
+            return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=["app://paperflow"],
+        allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$",
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -416,7 +451,6 @@ def create_app(root_dir: Path | None = None, enable_scheduler: bool = True) -> F
         wl_active = sum(1 for s in wl_all if s.status == "active")
         return {
             "status": "ok",
-            "ui_version": _compute_ui_version(settings.root_dir),
             "llm_provider": state.llm.provider,
             "llm": state.llm.provider_info(),
             "app_settings": state.app_settings.get_health_summary(state.llm),
@@ -465,6 +499,62 @@ def create_app(root_dir: Path | None = None, enable_scheduler: bool = True) -> F
         payload = body.model_dump(exclude_none=True) if body is not None else None
         return state.app_settings.test_llm_settings(state.llm, payload)
 
+    @app.post("/api/settings/llm/auth/start")
+    def start_cli_auth(body: CLIAuthStartRequest):
+        try:
+            return state.cli_auth.start_login(
+                body.provider,
+                cli_bin=(body.cli_bin or "").strip(),
+                settings_env=settings.env,
+                force_reauth=body.force_reauth,
+                method=body.method,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/settings/llm/auth/{session_id}")
+    def get_cli_auth_status(session_id: str):
+        info = state.cli_auth.get_session(session_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="验证会话不存在或已过期")
+        return info
+
+    @app.post("/api/settings/llm/auth/{session_id}/input")
+    def submit_cli_auth_input(session_id: str, body: CLIAuthInputRequest):
+        try:
+            return state.cli_auth.submit_input(session_id, body.code)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/settings/llm/auth/{session_id}/cancel")
+    def cancel_cli_auth(session_id: str):
+        info = state.cli_auth.cancel_session(session_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="验证会话不存在")
+        return info
+
+    @app.post("/api/settings/llm/cli/install")
+    def start_cli_install(body: CLIInstallRequest):
+        try:
+            return state.cli_auth.start_install(body.provider, settings_env=settings.env)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/settings/llm/cli/install/{session_id}")
+    def get_cli_install_status(session_id: str):
+        info = state.cli_auth.get_session(session_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="安装任务不存在或已过期")
+        return info
+
     @app.post("/api/settings/preferences")
     def update_preferences(body: PreferencesRequest):
         return state.app_settings.save_preferences(
@@ -472,6 +562,16 @@ def create_app(root_dir: Path | None = None, enable_scheduler: bool = True) -> F
             body.model_dump(exclude_none=True),
             social_cfg=state.social_cfg,
         )
+
+    @app.post("/api/settings/storage")
+    def update_storage_settings(body: StorageSettingsRequest):
+        try:
+            return state.app_settings.save_storage_settings(
+                state.llm,
+                body.model_dump(exclude_none=True),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/settings/rsshub/configure")
     def configure_rsshub(body: RSSHubConfigureRequest):
@@ -1192,25 +1292,5 @@ def create_app(root_dir: Path | None = None, enable_scheduler: bool = True) -> F
     @app.post("/api/sync/gdrive")
     def sync_gdrive(dry_run: bool = False):
         return state.archive.sync_to_gdrive(repo=state.repo, dry_run=dry_run)
-
-    # Serve compiled Web/PWA frontend if present
-    web_dist = settings.root_dir / "web" / "dist"
-    if web_dist.exists():
-        assets_dir = web_dist / "assets"
-        if assets_dir.exists():
-            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
-
-        @app.api_route("/{full_path:path}", methods=["GET", "HEAD"])
-        def serve_spa(full_path: str):
-            candidate = web_dist / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(str(candidate))
-            return FileResponse(
-                str(web_dist / "index.html"),
-                headers={
-                    "Cache-Control": "no-store, no-cache, must-revalidate",
-                    "Pragma": "no-cache",
-                },
-            )
 
     return app

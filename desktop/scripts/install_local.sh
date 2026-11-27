@@ -2,12 +2,12 @@
 set -euo pipefail
 
 ART_DIR="${1:-$HOME/Applications}"
-APPIMAGE_SRC="$ART_DIR/PaperFlow-1.0.0-x86_64.AppImage"
+APPIMAGE_SRC="$(find "$ART_DIR" -maxdepth 1 -name 'PaperFlow-*.AppImage' | head -n 1 || true)"
 ICONS_SRC="$ART_DIR/icons"
 SVG_SRC="$ART_DIR/icon.svg"
 
-if [[ ! -f "$APPIMAGE_SRC" ]]; then
-  echo "Missing AppImage at $APPIMAGE_SRC" >&2
+if [[ -z "$APPIMAGE_SRC" || ! -f "$APPIMAGE_SRC" ]]; then
+  echo "Missing PaperFlow AppImage in $ART_DIR" >&2
   exit 1
 fi
 

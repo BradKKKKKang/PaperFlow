@@ -4042,6 +4042,161 @@ select {
   color: var(--status-green-fg);
 }
 
+.pf-onboard-card-state.warn {
+  color: var(--status-amber-fg);
+}
+
+.pf-onboard-cli-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-onboard-auth-panel {
+  gap: 10px;
+}
+
+.pf-onboard-auth-live,
+.pf-onboard-auth-ready,
+.pf-onboard-auth-install {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pf-onboard-auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pf-onboard-auth-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.pf-onboard-accent-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.pf-onboard-ok-icon {
+  color: var(--status-green-fg);
+  flex-shrink: 0;
+}
+
+.pf-onboard-err-icon {
+  color: var(--status-red-fg);
+  flex-shrink: 0;
+}
+
+.pf-onboard-auth-msg {
+  margin: 0;
+  font-size: 12.2px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.pf-onboard-auth-msg.err {
+  color: var(--status-red-fg);
+}
+
+.pf-onboard-auth-msg code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.pf-onboard-auth-warn {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--status-amber-bg);
+  color: var(--status-amber-fg);
+  font-size: 11.8px;
+  line-height: 1.45;
+}
+
+.pf-onboard-auth-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pf-onboard-auth-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pf-onboard-device-code-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--bg-callout);
+}
+
+.pf-onboard-device-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.pf-onboard-device-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+.pf-onboard-code-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pf-onboard-code-form input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.pf-onboard-code-form input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.pf-onboard-test-cta {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .pf-onboard-card-desc {
   margin: 0;
   font-size: 12px;

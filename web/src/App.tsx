@@ -292,6 +292,23 @@ export default function App() {
   const prevActiveIdRef = useRef<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const onboardingCheckedRef = useRef<boolean>(false);
+  const lastHealthSigRef = useRef<string>("");
+  const lastSyncCheckAtRef = useRef<number>(0);
+
+  const smartViewRef = useRef(smartView);
+  smartViewRef.current = smartView;
+  const sourceFilterRef = useRef(sourceFilter);
+  sourceFilterRef.current = sourceFilter;
+  const sourceGroupRef = useRef(sourceGroup);
+  sourceGroupRef.current = sourceGroup;
+  const sortByRef = useRef(sortBy);
+  sortByRef.current = sortBy;
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const isSearchActiveRef = useRef(isSearchActive);
+  isSearchActiveRef.current = isSearchActive;
+  const busyMsgRef = useRef(busyMsg);
+  busyMsgRef.current = busyMsg;
 
   useEffect(() => {
     selectedIdRef.current = selected?.id ?? null;
@@ -332,13 +349,18 @@ export default function App() {
     window.setTimeout(() => setToast(null), 4000);
   };
 
-  const loadHealth = async () => {
-    try {
-      setHealth(await api.health());
-    } catch (e) {
-      console.error(e);
-    }
-  };
+  const computeHealthSignature = (h: HealthInfo): string =>
+    [
+      h.stats.total_items,
+      h.stats.deep_summarized,
+      h.stats.unread,
+      h.stats.starred,
+      h.interests?.pending_proposals_count ?? 0,
+      h.interests?.latest_run_id ?? "",
+      h.interests?.profile_version ?? 0,
+      h.llm?.provider ?? h.llm_provider ?? "",
+      h.stats.source_details?.length ?? Object.keys(h.stats.by_source || {}).length,
+    ].join("|");
 
   const selectFullItem = async (summaryItem: ResearchItem) => {
     setSelected(summaryItem);
@@ -355,50 +377,121 @@ export default function App() {
     }
   };
 
-  const loadItems = async () => {
+  const loadItems = async (opts?: { silent?: boolean }) => {
+    const curView = smartViewRef.current;
+    const curSource = sourceFilterRef.current;
+    const curGroup = sourceGroupRef.current;
+    const curSort = sortByRef.current;
     try {
       let list: ResearchItem[] = [];
-      if (smartView === "digest") {
-        const res = await api.latestDigest(sortBy);
+      if (curView === "digest") {
+        const res = await api.latestDigest(curSort);
         list = res.items;
-        if (sourceFilter !== "all") {
-          list = list.filter((i) => i.source_name === sourceFilter);
-        } else if (sourceGroup !== "all") {
+        if (curSource !== "all") {
+          list = list.filter((i) => i.source_name === curSource);
+        } else if (curGroup !== "all") {
           list = list.filter(
-            (i) => classifySourceGroupClient(i.source_name, i.source_type) === sourceGroup
+            (i) => classifySourceGroupClient(i.source_name, i.source_type) === curGroup
           );
         }
-        list = sortItemsClient(list, sortBy);
+        list = sortItemsClient(list, curSort);
       } else {
         const params: Record<string, string> = {
-          sort_by: sortBy,
+          sort_by: curSort,
           limit: "150",
         };
-        if (sourceFilter !== "all") {
-          params.source_name = sourceFilter;
-        } else if (sourceGroup !== "all") {
-          params.source_group = sourceGroup;
+        if (curSource !== "all") {
+          params.source_name = curSource;
+        } else if (curGroup !== "all") {
+          params.source_group = curGroup;
         }
-        if (smartView === "deep_read") params.recommendation = "deep_read";
-        if (smartView === "starred") params.read_status = "starred";
-        if (smartView === "unread") params.read_status = "unread";
+        if (curView === "deep_read") params.recommendation = "deep_read";
+        if (curView === "starred") params.read_status = "starred";
+        if (curView === "unread") params.read_status = "unread";
         list = await api.items(params);
-        if (smartView === "summarized") {
+        if (curView === "summarized") {
           list = list.filter((i) => i.tier2_status === "done");
         }
       }
       setItems(list);
       setIsSearchActive(false);
-      if (list.length > 0 && (!selected || !list.some((x) => x.id === selected.id))) {
-        void selectFullItem(list[0]);
+      if (list.length > 0) {
+        const curSelectedId = selectedIdRef.current;
+        if (opts?.silent) {
+          // Never interrupt a paper the user is currently reading
+          if (!curSelectedId) {
+            void selectFullItem(list[0]);
+          }
+        } else if (!curSelectedId || !list.some((x) => x.id === curSelectedId)) {
+          void selectFullItem(list[0]);
+        }
       }
     } catch (e) {
-      notify(`加载失败: ${(e as Error).message}`, "err");
+      if (!opts?.silent) {
+        notify(`加载失败: ${(e as Error).message}`, "err");
+      }
     }
   };
 
+  const loadHealth = async (opts?: { refreshItemsOnChange?: boolean }) => {
+    try {
+      const fresh = await api.health();
+      const nextSig = computeHealthSignature(fresh);
+      const changed = Boolean(lastHealthSigRef.current && lastHealthSigRef.current !== nextSig);
+      lastHealthSigRef.current = nextSig;
+      setHealth(fresh);
+      if (
+        opts?.refreshItemsOnChange &&
+        changed &&
+        !isSearchActiveRef.current &&
+        !searchQueryRef.current.trim()
+      ) {
+        void loadItems({ silent: true });
+      }
+    } catch (e) {
+      if (!opts?.refreshItemsOnChange) {
+        console.error(e);
+      }
+    }
+  };
+
+  const loadHealthRef = useRef(loadHealth);
+  loadHealthRef.current = loadHealth;
+
   useEffect(() => {
+    lastSyncCheckAtRef.current = Date.now();
     void loadHealth();
+  }, []);
+
+  // Silent background auto-refresh on tab focus / visibility return & every 3 minutes
+  useEffect(() => {
+    const DEBOUNCE_MS = 25_000;
+    const POLL_MS = 180_000;
+
+    const checkForUpdates = () => {
+      if (document.hidden || Boolean(busyMsgRef.current)) return;
+      const now = Date.now();
+      if (now - lastSyncCheckAtRef.current < DEBOUNCE_MS) return;
+      lastSyncCheckAtRef.current = now;
+      void loadHealthRef.current({ refreshItemsOnChange: true });
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) checkForUpdates();
+    };
+    const onWindowFocus = () => {
+      checkForUpdates();
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onWindowFocus);
+    const intervalId = window.setInterval(checkForUpdates, POLL_MS);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onWindowFocus);
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   // Notify once when weekly topic discovery produces a new run with pending proposals
@@ -507,6 +600,16 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selected, quickNotes, onboardingOpen, addModalOpen, watchlistOpen, focusOpen, askOpen]);
+
+  // Listen for native desktop menu/tray "Preferences (Ctrl+,)" event
+  useEffect(() => {
+    const onOpenSettings = () => {
+      setOnboardingFirstRun(false);
+      setOnboardingOpen(true);
+    };
+    window.addEventListener("paperflow:open-settings", onOpenSettings);
+    return () => window.removeEventListener("paperflow:open-settings", onOpenSettings);
+  }, []);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -856,7 +959,7 @@ export default function App() {
       <aside className="pf-sidebar">
         <div className="pf-brand-row">
           <div className="pf-brand">
-            <BrandLogo theme={theme} size={30} />
+            <BrandLogo theme={theme} size={26} />
           </div>
           <div className="pf-brand-actions">
             {petEnabled && (
@@ -868,7 +971,7 @@ export default function App() {
                 aria-label="召唤或设置桌面小宠物"
                 title="召唤 / 重置桌面小宠物"
               >
-                <Smile size={15} strokeWidth={1.9} />
+                <Smile size={14} strokeWidth={1.9} />
               </button>
             )}
             <button
@@ -885,7 +988,7 @@ export default function App() {
                   : "偏好设置与模型接入（点击连接 AI 模型）"
               }
             >
-              <Settings size={15} strokeWidth={1.9} />
+              <Settings size={14} strokeWidth={1.9} />
               {health && !aiConfigured && <span className="pf-settings-dot" aria-hidden="true" />}
             </button>
             <button
@@ -895,7 +998,7 @@ export default function App() {
               aria-label={theme === "light" ? "切换深色外观" : "切换浅色外观"}
               title={theme === "light" ? "切换深色外观" : "切换浅色外观"}
             >
-              {theme === "light" ? <Moon size={15} strokeWidth={1.9} /> : <Sun size={15} strokeWidth={1.9} />}
+              {theme === "light" ? <Moon size={14} strokeWidth={1.9} /> : <Sun size={14} strokeWidth={1.9} />}
             </button>
           </div>
         </div>

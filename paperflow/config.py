@@ -1,11 +1,30 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def enforce_loopback_host(host: str | None) -> str:
+    """Force PaperFlow backend to bind strictly on local loopback (no LAN/intranet exposure)."""
+    cleaned = (host or "").strip().lower()
+    if not cleaned:
+        return "127.0.0.1"
+    if cleaned in LOOPBACK_HOSTS:
+        return cleaned
+    logger.warning(
+        "Non-loopback PAPERFLOW_HOST=%r is disabled in local-only mode; binding strictly to 127.0.0.1.",
+        host,
+    )
+    return "127.0.0.1"
 
 
 class StorageConfig(BaseModel):
@@ -193,9 +212,11 @@ class EnvSettings(BaseSettings):
     obsidian_rest_api_url: str = ""
     obsidian_rest_api_key: str = ""
 
-    gdrive_rclone_remote: str = "gdrive:PaperFlow"
+    # Optional Google Drive backup via rclone (empty = local-only storage)
+    gdrive_rclone_remote: str = ""
 
-    paperflow_host: str = "0.0.0.0"
+    # Strictly local loopback host (multi-device / LAN port hosting is disabled)
+    paperflow_host: str = "127.0.0.1"
     paperflow_port: int = 8765
     paperflow_root: str = ""
 

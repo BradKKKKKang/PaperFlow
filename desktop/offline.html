@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PaperFlow — 等待连接</title>
+  <title>PaperFlow — 本地引擎</title>
   <style>
     :root {
       --bg: #f5f5f7;
-      --surface: rgba(255, 255, 255, 0.82);
+      --surface: rgba(255, 255, 255, 0.84);
       --border: rgba(0, 0, 0, 0.08);
       --text: #1d1d1f;
       --muted: #6e6e73;
@@ -19,7 +19,7 @@
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #161618;
-        --surface: rgba(34, 34, 38, 0.82);
+        --surface: rgba(34, 34, 38, 0.84);
         --border: rgba(255, 255, 255, 0.1);
         --text: #f5f5f7;
         --muted: #a1a1a6;
@@ -41,7 +41,7 @@
       -webkit-font-smoothing: antialiased;
     }
     .card {
-      width: min(460px, 90vw);
+      width: min(500px, 90vw);
       padding: 32px 30px;
       border-radius: 20px;
       background: var(--surface);
@@ -72,57 +72,49 @@
       line-height: 1.5;
       color: var(--muted);
     }
-    .sub code {
-      padding: 1px 6px;
-      border-radius: 6px;
-      background: var(--input-bg);
-      border: 1px solid var(--border);
-      color: var(--text);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 12px;
-    }
     .status {
       padding: 12px 14px;
       border-radius: 12px;
       background: var(--input-bg);
       border: 1px solid var(--border);
       font-size: 13px;
-      line-height: 1.5;
+      line-height: 1.55;
       color: var(--muted);
-      margin-bottom: 18px;
+      margin-bottom: 16px;
       word-break: break-all;
     }
     .status strong { color: var(--text); font-weight: 500; }
-    label {
-      display: block;
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--muted);
-      margin-bottom: 6px;
-    }
-    input {
-      width: 100%;
+    .logs {
+      display: none;
+      margin: 0 0 16px;
       padding: 10px 12px;
+      max-height: 140px;
+      overflow: auto;
       border-radius: 10px;
-      border: 1px solid var(--border);
       background: var(--input-bg);
-      color: var(--text);
-      font-size: 14px;
-      outline: none;
-      transition: border-color 140ms ease;
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-all;
     }
-    input:focus { border-color: var(--accent); }
+    .logs.visible { display: block; }
     .actions {
       display: flex;
-      gap: 10px;
-      margin-top: 18px;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
     }
     button {
       flex: 1;
+      min-width: 130px;
       height: 38px;
+      padding: 0 12px;
       border-radius: 10px;
       border: 1px solid var(--border);
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 500;
       cursor: pointer;
       transition: background 140ms ease, transform 80ms ease;
@@ -161,64 +153,105 @@
         </g>
       </svg>
       <div>
-        <h1>暂时无法连接到 PaperFlow</h1>
-        <p class="sub">首次使用请先在本机运行 <code>paperflow serve</code>，或在下方输入你的局域网服务器地址。</p>
+        <h1 id="titleText">正在启动 PaperFlow 本地引擎</h1>
+        <p class="sub" id="subText">独立桌面应用模式：所有数据库与检索索引均保存在本机，无网页端服务。</p>
       </div>
     </div>
 
-    <div class="status" id="statusBox">正在检查连接状态...</div>
+    <div class="status" id="statusBox">正在初始化本地 SQLite 与 LanceDB...</div>
+    <pre class="logs" id="logsBox"></pre>
 
-    <label for="serverInput">PaperFlow 后端地址</label>
-    <input id="serverInput" type="url" placeholder="http://127.0.0.1:8765" />
-
-    <div class="actions">
-      <button class="primary" id="connectBtn">保存并连接</button>
-      <button class="secondary" id="retryBtn">立即重试</button>
+    <div class="actions" id="actionsRow">
+      <button class="primary" id="retryBtn">重试启动引擎</button>
+      <button class="secondary" id="pickDirBtn">选择项目目录...</button>
+      <button class="secondary" id="dataDirBtn">打开数据目录</button>
     </div>
 
-    <div class="hint" id="autoHint">每 5 秒自动重试连接...</div>
+    <div class="hint" id="autoHint">本地引擎就绪后将自动进入 PaperFlow...</div>
   </main>
 
   <script>
     const params = new URLSearchParams(window.location.search);
-    const input = document.getElementById("serverInput");
+    const titleText = document.getElementById("titleText");
+    const subText = document.getElementById("subText");
     const statusBox = document.getElementById("statusBox");
+    const logsBox = document.getElementById("logsBox");
     const autoHint = document.getElementById("autoHint");
-    const connectBtn = document.getElementById("connectBtn");
     const retryBtn = document.getElementById("retryBtn");
+    const pickDirBtn = document.getElementById("pickDirBtn");
+    const dataDirBtn = document.getElementById("dataDirBtn");
 
-    input.value = params.get("url") || "http://127.0.0.1:8765";
-    const err = params.get("error") || "连接被拒绝或网络不可达";
-    statusBox.innerHTML = `<strong>目标地址：</strong>${input.value}<br/><strong>错误原因：</strong>${err}`;
-
-    async function tryConnect(saveNewUrl = false) {
-      const target = input.value.trim();
-      autoHint.textContent = "正在探测后端健康状态...";
-      try {
-        const res = await window.paperflowDesktop.testServer(target);
-        if (res.ok) {
-          autoHint.textContent = `连接成功 (${res.latencyMs}ms)，正在进入 PaperFlow...`;
-          if (saveNewUrl) {
-            await window.paperflowDesktop.setServerUrl(target);
-          } else {
-            await window.paperflowDesktop.retryConnect();
-          }
-          return;
+    function renderState(mode, dataDir, err, logs) {
+      if (mode === "starting") {
+        titleText.textContent = "正在启动 PaperFlow 本地引擎";
+        subText.textContent = "独立桌面应用模式：数据库与向量索引均保存在本机，无需开启网页服务。";
+        statusBox.textContent = "";
+        const strong = document.createElement("strong");
+        strong.textContent = "本地数据目录：";
+        statusBox.appendChild(strong);
+        statusBox.appendChild(document.createTextNode(dataDir || "./data"));
+        autoHint.textContent = "正在加载本地数据库与混合检索引擎，请稍候...";
+        logsBox.classList.remove("visible");
+      } else {
+        titleText.textContent = "本地引擎暂未就绪";
+        subText.textContent = "请确认本地项目目录与 Python 虚拟环境（.venv）已安装完成。";
+        statusBox.textContent = "";
+        const s1 = document.createElement("strong");
+        s1.textContent = "本地数据目录：";
+        statusBox.appendChild(s1);
+        statusBox.appendChild(document.createTextNode(dataDir || "./data"));
+        statusBox.appendChild(document.createElement("br"));
+        const s2 = document.createElement("strong");
+        s2.textContent = "状态说明：";
+        statusBox.appendChild(s2);
+        statusBox.appendChild(document.createTextNode(err || "无法启动本地引擎进程"));
+        if (logs && logs.length) {
+          logsBox.textContent = logs.join("\n");
+          logsBox.classList.add("visible");
         }
-        statusBox.innerHTML = `<strong>目标地址：</strong>${target}<br/><strong>错误原因：</strong>${res.error || "连接失败"}`;
-        autoHint.textContent = "仍无法连接，5 秒后将自动重试...";
-      } catch (e) {
-        autoHint.textContent = String(e.message || e);
+        autoHint.textContent = "修复本地环境或选择正确目录后，点击「重试启动引擎」即可进入。";
       }
     }
 
-    connectBtn.addEventListener("click", () => tryConnect(true));
-    retryBtn.addEventListener("click", () => tryConnect(false));
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") tryConnect(true);
+    renderState(
+      params.get("mode") || "starting",
+      params.get("dataDir") || "./data",
+      params.get("error") || "",
+      []
+    );
+
+    async function refreshStatus() {
+      if (!window.paperflowDesktop?.getLocalStatus) return;
+      try {
+        const st = await window.paperflowDesktop.getLocalStatus();
+        if (!st.starting && st.error) {
+          renderState("error", st.dataDir, st.error, st.recentLogs);
+        }
+      } catch {}
+    }
+
+    retryBtn.addEventListener("click", async () => {
+      renderState("starting", params.get("dataDir") || "./data", "", []);
+      const res = await window.paperflowDesktop.restartBackend();
+      if (!res?.ok) {
+        const st = await window.paperflowDesktop.getLocalStatus();
+        renderState("error", st.dataDir, res?.error || st.error, st.recentLogs);
+      }
     });
 
-    setInterval(() => tryConnect(false), 5000);
+    pickDirBtn.addEventListener("click", async () => {
+      const res = await window.paperflowDesktop.selectRepoRoot();
+      if (res && !res.canceled && !res.ok) {
+        const st = await window.paperflowDesktop.getLocalStatus();
+        renderState("error", st.dataDir, res.error || st.error, st.recentLogs);
+      }
+    });
+
+    dataDirBtn.addEventListener("click", () => {
+      window.paperflowDesktop.openDataDir();
+    });
+
+    setTimeout(refreshStatus, 1800);
   </script>
 </body>
 </html>

@@ -14,6 +14,13 @@ from typing import Any, Callable
 import httpx
 
 from paperflow.config import Settings
+from paperflow.llm.cli_auth import (
+    CLI_PROVIDER_SPECS,
+    build_cli_subprocess_env,
+    find_cli_binary,
+    probe_cli_auth_status,
+    resolve_binary_candidate,
+)
 from paperflow.models import RawResearchItem, ResearchItem, Tier1Evaluation
 
 logger = logging.getLogger(__name__)
@@ -54,11 +61,20 @@ def _is_auth_error(msg: str) -> bool:
         tok in low
         for tok in (
             "authentication",
+            "unauthenticated",
             "api_key",
             "api key",
             "invalid x-api-key",
             "invalid_api_key",
             "unauthorized",
+            "not logged in",
+            "please sign in",
+            "not signed in",
+            "login required",
+            "codex login",
+            "claude login",
+            "claude auth",
+            "token expired",
             "401",
         )
     )
@@ -133,41 +149,13 @@ class LLMClient:
 
     @staticmethod
     def _resolve_binary_candidate(candidate: str) -> str | None:
-        raw = (candidate or "").strip()
-        if not raw:
-            return None
-        p = Path(raw).expanduser()
-        if p.is_file():
-            return str(p)
-        found = shutil.which(raw)
-        return found if found else None
+        return resolve_binary_candidate(candidate)
 
     def _find_cli_bin(self, provider_id: str) -> str | None:
         requested = self._requested_provider()
         custom_cli_bin = self._ov("cli_bin")
-        if custom_cli_bin and requested == provider_id:
-            resolved = self._resolve_binary_candidate(custom_cli_bin)
-            if resolved:
-                return resolved
-
-        env = self.settings.env
-        home_local = Path.home() / ".local" / "bin"
-        if provider_id == "agy_cli":
-            candidates = [env.agy_bin, str(home_local / "agy"), "agy"]
-        elif provider_id == "claude_code":
-            candidates = [env.claude_bin, "claude", str(home_local / "claude")]
-        elif provider_id == "codex_cli":
-            candidates = [env.codex_bin, "codex", str(home_local / "codex")]
-        elif provider_id == "gemini_cli":
-            candidates = [env.gemini_cli_bin, "gemini", str(home_local / "gemini")]
-        else:
-            candidates = []
-
-        for cand in candidates:
-            resolved = self._resolve_binary_candidate(cand)
-            if resolved:
-                return resolved
-        return None
+        explicit = custom_cli_bin if (custom_cli_bin and requested == provider_id) else ""
+        return find_cli_binary(provider_id, explicit_bin=explicit, settings_env=self.settings.env)
 
     def _agy_exists(self) -> bool:
         return self._find_cli_bin("agy_cli") is not None
@@ -374,6 +362,48 @@ class LLMClient:
         """Run a minimal connectivity probe against the active provider."""
         info = self.provider_info()
         if self.provider == "heuristic":
+            requested = self._requested_provider()
+            if requested in CLI_PROVIDERS:
+                spec = CLI_PROVIDER_SPECS.get(requested, {})
+                disp = str(spec.get("display_name") or requested)
+                return {
+                    "ok": False,
+                    "provider": requested,
+                    "display_name": disp,
+                    "latency_ms": 0,
+                    "reply": "",
+                    "error": f"本机尚未检测到 {disp}，请点击一键安装或指定可执行路径。",
+                    "need_install": True,
+                    "need_auth": False,
+                }
+            if requested in ("openai_api", "anthropic_api", "gemini_api"):
+                name_map = {
+                    "openai_api": "OpenAI API",
+                    "anthropic_api": "Anthropic API",
+                    "gemini_api": "Gemini API",
+                }
+                disp = name_map[requested]
+                return {
+                    "ok": False,
+                    "provider": requested,
+                    "display_name": disp,
+                    "latency_ms": 0,
+                    "reply": "",
+                    "error": f"尚未配置 {disp} 的 API Key，请先填入后测试。",
+                    "need_install": False,
+                    "need_auth": False,
+                }
+            if requested == "openai_compatible":
+                return {
+                    "ok": False,
+                    "provider": requested,
+                    "display_name": "OpenAI 兼容接口",
+                    "latency_ms": 0,
+                    "reply": "",
+                    "error": "请先填写 OpenAI 兼容接口的 Base URL（如 http://127.0.0.1:11434/v1）。",
+                    "need_install": False,
+                    "need_auth": False,
+                }
             return {
                 "ok": False,
                 "provider": self.provider,
@@ -381,6 +411,8 @@ class LLMClient:
                 "latency_ms": 0,
                 "reply": "",
                 "error": "尚未配置可用的 AI 模型（请选择已登录的本地 CLI 或填写 API Key）。",
+                "need_install": False,
+                "need_auth": False,
             }
 
         t0 = time.perf_counter()
@@ -394,16 +426,26 @@ class LLMClient:
                 "latency_ms": elapsed_ms,
                 "reply": reply.strip()[:200],
                 "error": "",
+                "need_install": False,
+                "need_auth": False,
             }
         except Exception as exc:
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            err_msg = str(exc)[:400]
+            need_auth = _is_auth_error(err_msg)
+            if not need_auth and self.provider in CLI_PROVIDERS:
+                probe = probe_cli_auth_status(self.provider, self._find_cli_bin(self.provider))
+                if probe.get("logged_in") is False:
+                    need_auth = True
             return {
                 "ok": False,
                 "provider": self.provider,
                 "display_name": info["display_name"],
                 "latency_ms": elapsed_ms,
                 "reply": "",
-                "error": str(exc)[:400],
+                "error": err_msg,
+                "need_install": False,
+                "need_auth": need_auth,
             }
 
     def _load_skill_text(self) -> str:
@@ -589,9 +631,7 @@ class LLMClient:
         if system_instruction:
             cmd.extend(["--system-prompt", system_instruction])
 
-        env = os.environ.copy()
-        env.pop("CLAUDECODE", None)
-        env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        env = build_cli_subprocess_env(cli, "claude_code")
 
         proc = subprocess.run(
             cmd,
@@ -622,6 +662,7 @@ class LLMClient:
         tmp_fd, tmp_name = tempfile.mkstemp(prefix="paperflow_codex_", suffix=".txt")
         os.close(tmp_fd)
         out_path = Path(tmp_name)
+        env = build_cli_subprocess_env(cli, "codex_cli")
         try:
             cmd = [
                 cli,
@@ -642,6 +683,7 @@ class LLMClient:
                 capture_output=True,
                 text=True,
                 timeout=timeout_sec,
+                env=env,
             )
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout).strip()
@@ -666,6 +708,7 @@ class LLMClient:
         cmd = [cli, "-p", "", "--output-format", "text"]
         if model:
             cmd.extend(["-m", model])
+        env = build_cli_subprocess_env(cli, "gemini_cli")
 
         proc = subprocess.run(
             cmd,
@@ -673,6 +716,7 @@ class LLMClient:
             capture_output=True,
             text=True,
             timeout=timeout_sec,
+            env=env,
         )
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout).strip()
@@ -687,8 +731,9 @@ class LLMClient:
         effort: str = "medium",
         timeout_sec: int = 240,
     ) -> str:
+        cli = self._agy_cmd()
         cmd = [
-            self._agy_cmd(),
+            cli,
             "-p",
             prompt,
             "--model",
@@ -701,17 +746,7 @@ class LLMClient:
             "--print-timeout",
             f"{timeout_sec}s",
         ]
-        env = os.environ.copy()
-        if hasattr(os, "getuid"):
-            uid = os.getuid()
-            runtime_dir = f"/run/user/{uid}"
-            bus_path = f"{runtime_dir}/bus"
-            if Path(bus_path).exists():
-                env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
-                env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={bus_path}")
-                # Allow agy to access the local desktop keyring even if launched over SSH
-                for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
-                    env.pop(k, None)
+        env = build_cli_subprocess_env(cli, "agy_cli")
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec + 15, env=env)
         if proc.returncode != 0:

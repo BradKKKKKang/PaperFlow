@@ -11,7 +11,7 @@ import uvicorn
 from rich.console import Console
 from rich.table import Table
 
-from paperflow.config import load_settings
+from paperflow.config import enforce_loopback_host, load_settings
 from paperflow.connectors.notion import NotionConnector
 from paperflow.connectors.obsidian import ObsidianConnector
 from paperflow.llm.client import LLMClient
@@ -323,28 +323,37 @@ def export_note(
 
 @app.command("sync-drive")
 def sync_drive(dry_run: bool = typer.Option(False, help="Preview rclone sync without uploading")) -> None:
-    """Backup DB snapshot and sync local archive to 30TB Google Drive via rclone."""
+    """Backup local DB snapshot and archive to optional Google Drive remote via rclone."""
     _, repo, _, _, archive, *_ = _bootstrap()
     res = archive.sync_to_gdrive(repo=repo, dry_run=dry_run)
     console.print_json(json.dumps(res, ensure_ascii=False))
 
 
 @app.command()
-def serve(
-    host: Optional[str] = None,
-    port: Optional[int] = None,
+def engine(
+    port: Optional[int] = typer.Option(None, help="Local loopback port for the desktop app JSON API sidecar"),
     no_scheduler: bool = typer.Option(False, help="Disable built-in daily cron scheduler"),
 ) -> None:
-    """Start the local FastAPI + Web/PWA server."""
+    """Start the private local JSON API engine for the PaperFlow desktop app (127.0.0.1 only, no web UI)."""
     from paperflow.api import create_app
 
     settings = load_settings()
+    local_host = enforce_loopback_host(settings.env.paperflow_host)
     app_instance = create_app(enable_scheduler=not no_scheduler)
     uvicorn.run(
         app_instance,
-        host=host or settings.env.paperflow_host,
+        host=local_host,
         port=port or settings.env.paperflow_port,
     )
+
+
+@app.command(hidden=True)
+def serve(
+    port: Optional[int] = None,
+    no_scheduler: bool = typer.Option(False, help="Disable built-in daily cron scheduler"),
+) -> None:
+    """Legacy alias for `paperflow engine` (private 127.0.0.1 JSON API only; no web UI)."""
+    engine(port=port, no_scheduler=no_scheduler)
 
 
 @app.command("setup-status")

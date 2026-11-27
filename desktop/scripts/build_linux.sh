@@ -62,7 +62,7 @@ npm install --no-audit --no-fund
 echo "Max required GLIBC symbols in Electron binary:"
 objdump -T node_modules/electron/dist/electron | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 8 || true
 
-echo "=== 4. BUILD LINUX APPIMAGE + DEB ==="
+echo "=== 4. BUNDLE FRONTEND & BUILD LINUX APPIMAGE + DEB ==="
 rm -rf dist
 npm run dist:linux
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "paperflow"
 version = "0.1.0"
-description = "Local-first Robotics & AI research intelligence platform (arXiv, Hugging Face, Lab Blogs, GitHub Releases, optional X) with multi-provider LLMs, SQLite FTS5, LanceDB, FastMCP, and Web/Desktop UI."
+description = "Standalone local-first Robotics & AI research desktop app (macOS & Linux Ubuntu) with multi-provider LLMs, local SQLite FTS5 + LanceDB, CLI, and FastMCP."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
