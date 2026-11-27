@@ -207,6 +207,14 @@ async function copyTextSafe(text: string): Promise<boolean> {
   }
 }
 
+function isRemoteBrowserClient(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.paperflowDesktop?.isDesktop) return false;
+  const host = (window.location.hostname || "").toLowerCase();
+  if (!host) return false;
+  return !["127.0.0.1", "localhost", "::1", "[::1]"].includes(host);
+}
+
 function inferModeFromProvider(provider?: string): LLMModeTab {
   if (!provider || provider === "auto" || provider === "heuristic") return "auto";
   if (CLI_IDS.has(provider)) return "cli";
@@ -252,10 +260,25 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [authLoading, setAuthLoading] = useState(false);
   const [authCodeInput, setAuthCodeInput] = useState("");
   const [submittingAuthCode, setSubmittingAuthCode] = useState(false);
+  const [showCallbackPaste, setShowCallbackPaste] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
+  const pollFailCountRef = useRef<number>(0);
   const openedAuthUrlRef = useRef<string>("");
   const activeSessionRef = useRef<CLIAuthSessionResponse | null>(null);
+
+  // Stable prop & lifecycle refs so parent background polls (queue/health/toast) never reset the modal or kill CLI OAuth
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+  const onSettingsChangedRef = useRef(onSettingsChanged);
+  onSettingsChangedRef.current = onSettingsChanged;
+  const isFirstRunRef = useRef(isFirstRun);
+  isFirstRunRef.current = isFirstRun;
+  const wasOpenRef = useRef(false);
+  const openEpochRef = useRef(0);
+  const userTouchedLLMRef = useRef(false);
+  const userTouchedStorageRef = useRef(false);
+  const userTouchedXRef = useRef(false);
 
   // Step 2: Local storage & Desktop Pet state
   const [petEnabled, setPetEnabled] = useState<boolean>(true);
@@ -292,67 +315,85 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         setSettings(appRes);
         const reqProv = appRes.llm.requested_provider || appRes.llm.active_provider || "auto";
         const effectiveProv = reqProv === "heuristic" ? "auto" : reqProv;
-        setSelectedProvider(effectiveProv);
         setInitialProvider(effectiveProv);
 
-        const inferred = inferModeFromProvider(effectiveProv);
-        // On first run with auto & at least one installed CLI, highlight that detected CLI right away
-        if (isFirstRun && inferred === "auto" && envRes) {
-          const firstInstalledCli = CLI_PROVIDERS.find((c) => envRes.clis?.[c.id]?.installed);
-          if (firstInstalledCli) {
-            setModeTab("cli");
-            setSelectedProvider(firstInstalledCli.id);
+        // Never overwrite the user's in-progress AI tab/provider/input choices if loadAll resolves after interaction
+        if (!userTouchedLLMRef.current) {
+          setSelectedProvider(effectiveProv);
+          const inferred = inferModeFromProvider(effectiveProv);
+          // On first run with auto & at least one installed CLI, highlight that detected CLI right away
+          if (isFirstRunRef.current && inferred === "auto" && envRes) {
+            const firstInstalledCli = CLI_PROVIDERS.find((c) => envRes.clis?.[c.id]?.installed);
+            if (firstInstalledCli) {
+              setModeTab("cli");
+              setSelectedProvider(firstInstalledCli.id);
+            } else {
+              setModeTab("auto");
+            }
           } else {
-            setModeTab("auto");
+            setModeTab(inferred);
           }
-        } else {
-          setModeTab(inferred);
+
+          setBaseUrlInput(appRes.llm.openai_base_url || "");
+          setCliBinInput(appRes.llm.cli_bin || "");
+          setTier1ModelInput(appRes.llm.tier1_model || "");
+          setTier2ModelInput(appRes.llm.tier2_model || "");
+          setDeepModelInput(appRes.llm.deep_model || "");
+          setCompatModelInput(
+            effectiveProv === "openai_compatible"
+              ? appRes.llm.tier2_model || appRes.llm.tier1_model || ""
+              : ""
+          );
+          setLlmDirty(false);
         }
 
-        setBaseUrlInput(appRes.llm.openai_base_url || "");
-        setCliBinInput(appRes.llm.cli_bin || "");
-        setTier1ModelInput(appRes.llm.tier1_model || "");
-        setTier2ModelInput(appRes.llm.tier2_model || "");
-        setDeepModelInput(appRes.llm.deep_model || "");
-        setCompatModelInput(
-          effectiveProv === "openai_compatible"
-            ? appRes.llm.tier2_model || appRes.llm.tier1_model || ""
-            : ""
-        );
-        setPetEnabled(appRes.pet_enabled);
-        setStorageMode(appRes.storage?.mode || "local");
-        setGdriveRemote(appRes.storage?.gdrive_rclone_remote || "");
-        setXEnabled(appRes.x_enabled);
-        setRsshubBaseUrl(appRes.x.rsshub_base_url || envRes?.rsshub_base_url || "http://127.0.0.1:1200");
-        setLlmDirty(false);
+        if (!userTouchedStorageRef.current) {
+          setPetEnabled(appRes.pet_enabled);
+          setStorageMode(appRes.storage?.mode || "local");
+          setGdriveRemote(appRes.storage?.gdrive_rclone_remote || "");
+        }
+        if (!userTouchedXRef.current) {
+          setXEnabled(appRes.x_enabled);
+          setRsshubBaseUrl(appRes.x.rsshub_base_url || envRes?.rsshub_base_url || "http://127.0.0.1:1200");
+        }
       }
       if (envRes) {
         setDetect(envRes);
-        setStartDocker(Boolean(envRes.docker_installed));
-        if (!appRes?.x.rsshub_base_url && envRes.rsshub_base_url) {
-          setRsshubBaseUrl(envRes.rsshub_base_url);
+        if (!userTouchedXRef.current) {
+          setStartDocker(Boolean(envRes.docker_installed));
+          if (!appRes?.x.rsshub_base_url && envRes.rsshub_base_url) {
+            setRsshubBaseUrl(envRes.rsshub_base_url);
+          }
         }
       }
-      const tokenAlreadyReady = Boolean(
-        envRes?.rsshub_token_configured ?? appRes?.x.rsshub_token_configured
-      );
-      setShowCookieGuide(!tokenAlreadyReady);
+      if (!userTouchedXRef.current) {
+        const tokenAlreadyReady = Boolean(
+          envRes?.rsshub_token_configured ?? appRes?.x.rsshub_token_configured
+        );
+        setShowCookieGuide(!tokenAlreadyReady);
+      }
     },
-    [isFirstRun]
+    []
   );
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [appRes, envRes] = await Promise.all([
-        api.appSettings().catch(() => null),
-        api.detectEnv().catch(() => null),
-      ]);
-      hydrateFromResponses(appRes, envRes);
-    } finally {
-      setLoading(false);
-    }
-  }, [hydrateFromResponses]);
+  const loadAll = useCallback(
+    async (epoch: number) => {
+      setLoading(true);
+      try {
+        const [appRes, envRes] = await Promise.all([
+          api.appSettings().catch(() => null),
+          api.detectEnv().catch(() => null),
+        ]);
+        if (epoch !== openEpochRef.current || !wasOpenRef.current) return;
+        hydrateFromResponses(appRes, envRes);
+      } finally {
+        if (epoch === openEpochRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [hydrateFromResponses]
+  );
 
   const refreshDetect = async () => {
     if (detecting) return;
@@ -366,7 +407,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       setDetect(envRes);
       setStartDocker(Boolean(envRes.docker_installed));
     } catch (err) {
-      onNotify(`环境检测失败: ${(err as Error).message}`, "err");
+      onNotifyRef.current(`环境检测失败: ${(err as Error).message}`, "err");
     } finally {
       setDetecting(false);
     }
@@ -377,6 +418,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
+    pollFailCountRef.current = 0;
   }, []);
 
   const cancelActiveAuthSession = useCallback(
@@ -388,6 +430,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       setAuthSession(null);
       setAuthLoading(false);
       setPopupBlocked(false);
+      setShowCallbackPaste(false);
       setAuthCodeInput("");
       if (
         cur &&
@@ -401,32 +444,42 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           // ignore already-finished session
         }
         if (!silent) {
-          onNotify("已取消登录验证");
+          onNotifyRef.current("已取消登录验证");
         }
       }
     },
-    [onNotify, stopAuthPolling]
+    [stopAuthPolling]
   );
 
+  // Only initialize on open: false -> true and tear down on open: true -> false.
+  // Parent re-renders (queue polling, health refresh, toasts) MUST NOT re-run this effect.
   useEffect(() => {
-    if (!open) {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const epoch = ++openEpochRef.current;
+      userTouchedLLMRef.current = false;
+      userTouchedStorageRef.current = false;
+      userTouchedXRef.current = false;
+      setStep(1);
+      setTestResult(null);
+      setStorageResult(null);
+      setRsshubResult(null);
+      setApiKeyInput("");
+      setShowApiKey(false);
+      setXAuthToken("");
+      setShowXToken(false);
+      setXBearerToken("");
+      setShowXBearer(false);
+      setShowAdvancedLLM(false);
+      setShowXApiSection(false);
+      setShowCallbackPaste(false);
       void cancelActiveAuthSession(true);
-      return;
+      void loadAll(epoch);
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      openEpochRef.current += 1;
+      void cancelActiveAuthSession(true);
     }
-    setStep(1);
-    setTestResult(null);
-    setStorageResult(null);
-    setRsshubResult(null);
-    setApiKeyInput("");
-    setShowApiKey(false);
-    setXAuthToken("");
-    setShowXToken(false);
-    setXBearerToken("");
-    setShowXBearer(false);
-    setShowAdvancedLLM(false);
-    setShowXApiSection(false);
-    void cancelActiveAuthSession(true);
-    void loadAll();
   }, [open, loadAll, cancelActiveAuthSession]);
 
   useEffect(() => {
@@ -473,12 +526,17 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         setDetect(freshEnv);
       }
       setLlmDirty(false);
-      onSettingsChanged();
-      onNotify(`验证成功，已启用 ${saveRes.llm.display_name}`);
+      onSettingsChangedRef.current();
+      onNotifyRef.current(`验证成功，已启用 ${saveRes.llm.display_name}`);
     } catch (err) {
       await refreshDetect();
-      onNotify(`登录已完成，保存配置时提示：${(err as Error).message}`, "err");
+      onNotifyRef.current(`登录已完成，保存配置时提示：${(err as Error).message}`, "err");
     }
+  };
+
+  const markLLMDirty = () => {
+    userTouchedLLMRef.current = true;
+    setLlmDirty(true);
   };
 
   const startCLIAuthFlow = async (
@@ -486,20 +544,27 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     opts?: { forceReauth?: boolean; method?: "browser" | "device_auth" }
   ) => {
     if (!CLI_IDS.has(providerId)) return;
+    userTouchedLLMRef.current = true;
     await cancelActiveAuthSession(true);
     setAuthLoading(true);
     setTestResult(null);
     setPopupBlocked(false);
+    setShowCallbackPaste(false);
     setAuthCodeInput("");
     try {
+      const remoteWeb = isRemoteBrowserClient();
+      const effectiveMethod = opts?.method || "browser";
       const res = await api.startCLIAuth({
         provider: providerId,
         cli_bin: cliBinInput.trim() || undefined,
         force_reauth: Boolean(opts?.forceReauth),
-        method: opts?.method || "browser",
+        method: effectiveMethod,
       });
       activeSessionRef.current = res;
       setAuthSession(res);
+      if (remoteWeb && res.callback_url) {
+        setShowCallbackPaste(true);
+      }
       if (res.auth_url) {
         maybeAutoOpenAuthUrl(res.auth_url);
       }
@@ -511,14 +576,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         return;
       }
 
-      // Poll until the browser OAuth flow completes
+      // Poll until the browser OAuth flow completes (tolerating transient network/focus hiccups)
       const sid = res.session_id;
+      pollFailCountRef.current = 0;
       pollTimerRef.current = window.setInterval(async () => {
         try {
           const next = await api.getCLIAuthStatus(sid);
+          pollFailCountRef.current = 0;
           if (activeSessionRef.current?.session_id !== sid) return;
           activeSessionRef.current = next;
           setAuthSession(next);
+          if (remoteWeb && next.callback_url) {
+            setShowCallbackPaste(true);
+          }
           if (next.auth_url) {
             maybeAutoOpenAuthUrl(next.auth_url);
           }
@@ -528,8 +598,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           } else if (next.status === "failed" || next.status === "cancelled") {
             stopAuthPolling();
           }
-        } catch {
-          stopAuthPolling();
+        } catch (err) {
+          pollFailCountRef.current += 1;
+          const msg = (err as Error)?.message || "";
+          if (msg.includes("404") || msg.includes("不存在") || pollFailCountRef.current >= 5) {
+            stopAuthPolling();
+          }
         }
       }, 1200);
     } catch (err) {
@@ -540,6 +614,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         kind: "auth",
         status: "failed",
         auth_url: "",
+        callback_url: "",
         device_code: "",
         needs_code_input: false,
         message: "",
@@ -549,7 +624,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         auth_detail: "",
         cli_path: "",
       });
-      onNotify(`拉起验证界面失败: ${msg}`, "err");
+      onNotifyRef.current(`拉起验证界面失败: ${msg}`, "err");
     } finally {
       setAuthLoading(false);
     }
@@ -565,7 +640,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       setAuthSession(updated);
       setAuthCodeInput("");
     } catch (err) {
-      onNotify(`提交授权码失败: ${(err as Error).message}`, "err");
+      onNotifyRef.current(`提交验证信息失败: ${(err as Error).message}`, "err");
     } finally {
       setSubmittingAuthCode(false);
     }
@@ -573,6 +648,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   const startCLIInstallFlow = async (providerId: string) => {
     if (!CLI_IDS.has(providerId)) return;
+    userTouchedLLMRef.current = true;
     await cancelActiveAuthSession(true);
     setAuthLoading(true);
     setTestResult(null);
@@ -640,10 +716,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   };
 
   const selectProviderCard = (nextProvider: string, opts?: { autoTriggerAuth?: boolean }) => {
+    userTouchedLLMRef.current = true;
     const switching = nextProvider !== selectedProvider;
     setSelectedProvider(nextProvider);
     setTestResult(null);
-    setLlmDirty(true);
+    markLLMDirty();
 
     if (switching && activeSessionRef.current && activeSessionRef.current.provider !== nextProvider) {
       void cancelActiveAuthSession(true);
@@ -671,8 +748,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       );
     }
 
-    // Automatically launch verification UI when user selects an installed-but-unauthenticated CLI
+    // Automatically launch verification UI when user selects an installed-but-unauthenticated CLI,
+    // without killing/restarting an OAuth session that is already running for this same CLI.
     if (opts?.autoTriggerAuth && CLI_IDS.has(nextProvider)) {
+      const cur = activeSessionRef.current;
+      const alreadyRunningForSameProvider = Boolean(
+        cur &&
+          cur.provider === nextProvider &&
+          cur.kind === "auth" &&
+          ["starting", "awaiting_browser", "awaiting_code"].includes(cur.status)
+      );
+      if (alreadyRunningForSameProvider) {
+        return;
+      }
       const cliInfo = detect?.clis?.[nextProvider];
       if (cliInfo?.installed && cliInfo.logged_in !== true) {
         void startCLIAuthFlow(nextProvider, { forceReauth: false });
@@ -681,6 +769,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   };
 
   const handleSwitchModeTab = (nextMode: LLMModeTab) => {
+    userTouchedLLMRef.current = true;
     setModeTab(nextMode);
     if (nextMode === "auto") {
       selectProviderCard("auto");
@@ -787,6 +876,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   const handleTogglePet = async () => {
     if (savingPet) return;
+    userTouchedStorageRef.current = true;
     const next = !petEnabled;
     setPetEnabled(next);
     onSettingsChanged({ pet_enabled: next });
@@ -802,6 +892,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   };
 
   const handleSelectStorageMode = async (nextMode: StorageMode) => {
+    userTouchedStorageRef.current = true;
     setStorageMode(nextMode);
     setStorageResult(null);
     if (nextMode === "local") {
@@ -877,6 +968,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   const handleToggleX = async () => {
     if (savingXToggle) return;
+    userTouchedXRef.current = true;
     const next = !xEnabled;
     setXEnabled(next);
     onSettingsChanged({ x_enabled: next });
@@ -1009,10 +1101,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       ? "请在终端登录任一 CLI，或切换到 API Key 模式"
       : "请检查 API Key、模型名称与网络后重试");
 
+  const hasActiveAuthTask = Boolean(
+    authLoading ||
+      (authSession &&
+        ["starting", "awaiting_browser", "awaiting_code", "installing"].includes(authSession.status))
+  );
+
   return (
     <div
       className="pf-modal-backdrop"
-      onClick={onClose}
+      onClick={() => {
+        if (!hasActiveAuthTask) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="pf-onboard-title"
@@ -1328,52 +1428,82 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                         <span>改用设备码登录</span>
                                       </button>
                                     )}
+                                    {authSession?.callback_url && !authSession?.needs_code_input && (
+                                      <button
+                                        type="button"
+                                        className="pf-focus-inline-btn"
+                                        onClick={() => setShowCallbackPaste((v) => !v)}
+                                      >
+                                        <span>{showCallbackPaste ? "收起回调粘贴" : "无法自动回调？粘贴链接"}</span>
+                                      </button>
+                                    )}
                                   </div>
                                 )}
 
-                                {/* Inline code submission (e.g. Claude Code OAuth callback code) */}
-                                {authSession?.needs_code_input && isAuthRunning && (
-                                  <form
-                                    className="pf-onboard-code-form"
-                                    onSubmit={(e) => void handleSubmitAuthCode(e)}
-                                  >
-                                    <input
-                                      type="text"
-                                      placeholder="如果浏览器返回了授权码，请粘贴到这里..."
-                                      value={authCodeInput}
-                                      onChange={(e) => setAuthCodeInput(e.target.value)}
-                                    />
-                                    <button
-                                      type="submit"
-                                      className="pf-pill-btn ai"
-                                      disabled={!authCodeInput.trim() || submittingAuthCode}
+                                {/* Inline code / local callback URL submission */}
+                                {(authSession?.needs_code_input || (showCallbackPaste && authSession?.callback_url)) &&
+                                  isAuthRunning && (
+                                    <form
+                                      className="pf-onboard-code-form"
+                                      onSubmit={(e) => void handleSubmitAuthCode(e)}
                                     >
-                                      {submittingAuthCode ? (
-                                        <Loader2 size={12} className="spin" />
-                                      ) : (
-                                        <Send size={12} />
-                                      )}
-                                      <span>提交授权码</span>
-                                    </button>
-                                  </form>
-                                )}
+                                      <input
+                                        type="text"
+                                        placeholder={
+                                          authSession.needs_code_input
+                                            ? "如果浏览器返回了授权码，请粘贴到这里..."
+                                            : `粘贴浏览器跳转后的回调地址（${authSession.callback_url}?code=...）`
+                                        }
+                                        value={authCodeInput}
+                                        onChange={(e) => setAuthCodeInput(e.target.value)}
+                                      />
+                                      <button
+                                        type="submit"
+                                        className="pf-pill-btn ai"
+                                        disabled={!authCodeInput.trim() || submittingAuthCode}
+                                      >
+                                        {submittingAuthCode ? (
+                                          <Loader2 size={12} className="spin" />
+                                        ) : (
+                                          <Send size={12} />
+                                        )}
+                                        <span>{authSession.needs_code_input ? "提交授权码" : "提交回调链接"}</span>
+                                      </button>
+                                    </form>
+                                  )}
 
                                 {/* Retry / re-auth buttons on failure or completion */}
                                 {authSession?.status === "failed" && (
                                   <div className="pf-onboard-auth-actions">
                                     {installed ? (
-                                      <button
-                                        type="button"
-                                        className="pf-pill-btn ai"
-                                        onClick={() =>
-                                          void startCLIAuthFlow(activeCliMeta.id, {
-                                            forceReauth: true,
-                                          })
-                                        }
-                                      >
-                                        <LogIn size={13} />
-                                        <span>重新拉起验证</span>
-                                      </button>
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="pf-pill-btn ai"
+                                          onClick={() =>
+                                            void startCLIAuthFlow(activeCliMeta.id, {
+                                              forceReauth: true,
+                                            })
+                                          }
+                                        >
+                                          <LogIn size={13} />
+                                          <span>重新拉起验证</span>
+                                        </button>
+                                        {activeCliMeta.supportsDeviceAuth && (
+                                          <button
+                                            type="button"
+                                            className="pf-pill-btn"
+                                            onClick={() =>
+                                              void startCLIAuthFlow(activeCliMeta.id, {
+                                                forceReauth: true,
+                                                method: "device_auth",
+                                              })
+                                            }
+                                          >
+                                            <span>改用设备码登录</span>
+                                          </button>
+                                        )}
+                                      </>
                                     ) : cliInfo?.can_auto_install ? (
                                       <button
                                         type="button"
@@ -1579,7 +1709,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                         if (!compatModelInput.trim()) {
                                           setCompatModelInput(preset.model);
                                         }
-                                        setLlmDirty(true);
+                                        markLLMDirty();
                                       }}
                                     >
                                       {preset.label}
@@ -1594,7 +1724,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                 value={baseUrlInput}
                                 onChange={(e) => {
                                   setBaseUrlInput(e.target.value);
-                                  setLlmDirty(true);
+                                  markLLMDirty();
                                 }}
                               />
                             </div>
@@ -1609,7 +1739,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                   value={compatModelInput}
                                   onChange={(e) => {
                                     setCompatModelInput(e.target.value);
-                                    setLlmDirty(true);
+                                    markLLMDirty();
                                   }}
                                 />
                               </div>
@@ -1634,7 +1764,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                     value={apiKeyInput}
                                     onChange={(e) => {
                                       setApiKeyInput(e.target.value);
-                                      setLlmDirty(true);
+                                      markLLMDirty();
                                     }}
                                   />
                                   <button
@@ -1684,7 +1814,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                   value={apiKeyInput}
                                   onChange={(e) => {
                                     setApiKeyInput(e.target.value);
-                                    setLlmDirty(true);
+                                    markLLMDirty();
                                   }}
                                 />
                                 <button
@@ -1709,7 +1839,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                       className={`pf-chip-btn ${tier2ModelInput === m ? "active" : ""}`}
                                       onClick={() => {
                                         setTier2ModelInput(m);
-                                        setLlmDirty(true);
+                                        markLLMDirty();
                                       }}
                                     >
                                       {m}
@@ -1724,7 +1854,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                                 value={tier2ModelInput}
                                 onChange={(e) => {
                                   setTier2ModelInput(e.target.value);
-                                  setLlmDirty(true);
+                                  markLLMDirty();
                                 }}
                               />
                             </div>
@@ -1799,7 +1929,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                               value={cliBinInput}
                               onChange={(e) => {
                                 setCliBinInput(e.target.value);
-                                setLlmDirty(true);
+                                markLLMDirty();
                               }}
                             />
                           </div>
@@ -1812,7 +1942,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                               value={tier1ModelInput}
                               onChange={(e) => {
                                 setTier1ModelInput(e.target.value);
-                                setLlmDirty(true);
+                                markLLMDirty();
                               }}
                             />
                           </div>
@@ -1825,7 +1955,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                               value={tier2ModelInput}
                               onChange={(e) => {
                                 setTier2ModelInput(e.target.value);
-                                setLlmDirty(true);
+                                markLLMDirty();
                               }}
                             />
                           </div>
@@ -1838,7 +1968,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                               value={deepModelInput}
                               onChange={(e) => {
                                 setDeepModelInput(e.target.value);
-                                setLlmDirty(true);
+                                markLLMDirty();
                               }}
                             />
                           </div>

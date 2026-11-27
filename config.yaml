@@ -4,34 +4,25 @@ storage:
   lancedb_dir: ./data/lancedb
   archive_dir: ./data/archive
 llm:
-  # Multi-provider AI model defaults.
-  # Active provider is controlled by PAPERFLOW_LLM_PROVIDER in .env or runtime Settings UI:
-  # auto | codex_cli | claude_code | gemini_cli | agy_cli | openai_api | anthropic_api | gemini_api | openai_compatible | heuristic
-  # Antigravity CLI (agy_cli) / legacy defaults:
   tier1_model: gemini-4-hydrogen
   tier2_model: gemini-4-neon
   deep_reasoning_model: gemini-4-carbon
   agy_tier1_model: gemini-4-hydrogen
   agy_tier2_model: gemini-4-neon
-  # Official OpenAI API (openai_api):
   openai_tier1_model: gpt-4.1-mini
   openai_tier2_model: gpt-4.1
   openai_deep_model: o4-mini
-  # Official Anthropic API (anthropic_api):
   anthropic_tier1_model: claude-haiku-4-5-20251001
   anthropic_tier2_model: claude-sonnet-4-5-20250929
   anthropic_deep_model: claude-opus-4-1-20250805
-  # Official Gemini API (gemini_api):
   gemini_api_tier1_model: gemini-2.5-flash
   gemini_api_tier2_model: gemini-2.5-pro
   gemini_api_deep_model: gemini-2.5-pro
-  # Local subscription CLIs (leave empty to use each CLI's logged-in default model):
-  codex_model: ""
-  claude_code_model: ""
+  codex_model: ''
+  claude_code_model: ''
   claude_code_deep_model: opus
-  gemini_cli_model: ""
-  # OpenAI-compatible local/custom endpoints (Ollama, vLLM, DeepSeek, OpenRouter):
-  compatible_model: ""
+  gemini_cli_model: ''
+  compatible_model: ''
   embedding_model: gemini-embedding-001
   local_embedding_model: BAAI/bge-small-en-v1.5
   auto_deep_read_score: 7.5
@@ -92,7 +83,8 @@ profile:
     WAM (World Action Models & Robot World Models), Agentic Manipulation, Robotics
     Hand & Dexterous Manipulation, RSI (Robot Self-Improvement / Real-Sim-Interactive
     / Recursive Self-Improvement), Physics Simulation & Robot RL, Egocentric & Human-to-Robot
-    Data, VLA Test-Time Steering & Runtime Adaptation, Robot-Use Agent Harness & Co-Evolution.
+    Data, VLA Test-Time Steering & Runtime Adaptation, Robot-Use Agent Harness & Co-Evolution,
+    3DGS Agentic Editing, Object Motion & Mesh Extraction.
 
     - [core] Robotics & Embodied AI (id=robotics_core): Generalist robot policies,
     humanoid and mobile manipulation, loco-manipulation, whole-body control, and physical
@@ -167,7 +159,16 @@ profile:
     zero-weight-update self-improvement, and recursive harness-policy co-evolution
     (P2H/H2P) augmenting VLA and WAM controllers. | Aliases: Robot-Use Agent Harness,
     Harness-Policy Co-Evolution, X-Harness, Zero-Weight-Update Robot Self-Improvement,
-    Sparse Keypose LLM Agent'
+    Sparse Keypose LLM Agent
+
+    - [adjacent] 3DGS Agentic Editing, Object Motion & Mesh Extraction (id=3dgs):
+    3D Gaussian Splatting (3DGS) for agentic scene editing, object-level motion/dynamics,
+    and surface mesh reconstruction. Includes LLM/VLM-guided 3DGS manipulation and
+    reasoning, movable/articulated/deformable 3DGS objects, and Gaussian-to-mesh extraction
+    (e.g., 2DGS, SuGaR). Excludes generic static novel-view-synthesis benchmarks,
+    consumer gaming/DLSS demos, and non-embodied software agents. | Aliases: 3D Gaussian
+    Splatting, 3DGS, Agentic 3DGS, Dynamic 3DGS, 3DGS to Mesh, 2D Gaussian Splatting,
+    2DGS, Gaussian Splatting Editing'
   anti_interests: '- 游戏 / GeForce / DLSS / 消费硬件促销: Video games, GeForce NOW, DLSS/RTX
     gaming demos, game dev marketing, and Black Friday/holiday consumer hardware promotions.
 

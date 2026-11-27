@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "katex/dist/katex.min.css";
 import {
   AlertTriangle,
@@ -294,6 +294,7 @@ export default function App() {
   const onboardingCheckedRef = useRef<boolean>(false);
   const lastHealthSigRef = useRef<string>("");
   const lastSyncCheckAtRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
 
   const smartViewRef = useRef(smartView);
   smartViewRef.current = smartView;
@@ -344,10 +345,24 @@ export default function App() {
     }
   }, [health]);
 
-  const notify = (text: string, kind: "ok" | "err" = "ok") => {
+  const notify = useCallback((text: string, kind: "ok" | "err" = "ok") => {
     setToast({ text, kind });
-    window.setTimeout(() => setToast(null), 4000);
-  };
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const computeHealthSignature = (h: HealthInfo): string =>
     [
@@ -454,6 +469,17 @@ export default function App() {
       }
     }
   };
+
+  const handleOnboardingClose = useCallback(() => {
+    setOnboardingOpen(false);
+  }, []);
+
+  const handleOnboardingSettingsChanged = useCallback((next?: Partial<AppSettingsSummary>) => {
+    if (typeof next?.pet_enabled === "boolean") {
+      setPetEnabled(next.pet_enabled);
+    }
+    void loadHealthRef.current();
+  }, []);
 
   const loadHealthRef = useRef(loadHealth);
   loadHealthRef.current = loadHealth;
@@ -2040,14 +2066,9 @@ export default function App() {
       <OnboardingModal
         open={onboardingOpen}
         isFirstRun={onboardingFirstRun}
-        onClose={() => setOnboardingOpen(false)}
+        onClose={handleOnboardingClose}
         onNotify={notify}
-        onSettingsChanged={(next?: Partial<AppSettingsSummary>) => {
-          if (typeof next?.pet_enabled === "boolean") {
-            setPetEnabled(next.pet_enabled);
-          }
-          void loadHealth();
-        }}
+        onSettingsChanged={handleOnboardingSettingsChanged}
         onTriggerSync={() => void handleIngest()}
       />
 

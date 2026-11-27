@@ -319,6 +319,20 @@ export interface ScopeSyncResult {
   config_synced?: boolean;
 }
 
+export interface TopicOptimizationReport {
+  optimized: boolean;
+  mode: "llm" | "heuristic" | "skipped";
+  provider: string;
+  summary_zh: string;
+  changes_zh: string[];
+  overlap_warnings_zh: string[];
+  suggested_anti_hints_zh: string[];
+  arxiv_query_preview: string;
+  x_query_preview: string;
+  original?: Record<string, unknown>;
+  warning?: string;
+}
+
 export interface SearchHit {
   item_id: string;
   title: string;
@@ -421,6 +435,7 @@ export interface CLIAuthSessionResponse {
     | "failed"
     | "cancelled";
   auth_url: string;
+  callback_url?: string;
   device_code: string;
   needs_code_input: boolean;
   message: string;
@@ -624,29 +639,72 @@ export const api = {
 
   // Focus Directions & Weekly Topic Discovery APIs
   focusProfile: () => req<FocusProfileResponse>("/api/interests/profile"),
-  createFocusTopic: (payload: {
+  optimizeFocusTopicDraft: (payload: {
+    id?: string;
     name: string;
-    description: string;
-    aliases: string[];
+    description?: string;
+    aliases?: string[];
     arxiv_terms?: string[];
     x_query_terms?: string[];
     category?: "core" | "emerging" | "adjacent";
+    active?: boolean;
   }) =>
-    req<{ topic: FocusTopic; profile_version: number; scope_sync: ScopeSyncResult }>(
-      "/api/interests/topics",
+    req<{ topic: FocusTopic; optimization: TopicOptimizationReport }>(
+      "/api/interests/topics/optimize",
       {
         method: "POST",
         body: JSON.stringify(payload),
       }
     ),
-  patchFocusTopic: (id: string, data: Partial<FocusTopic>) =>
-    req<{ topic: FocusTopic; profile_version: number; scope_sync: ScopeSyncResult }>(
-      `/api/interests/topics/${encodeURIComponent(id)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(data),
-      }
-    ),
+  createFocusTopic: (payload: {
+    name: string;
+    description?: string;
+    aliases?: string[];
+    arxiv_terms?: string[];
+    x_query_terms?: string[];
+    category?: "core" | "emerging" | "adjacent";
+    auto_optimize?: boolean;
+  }) =>
+    req<{
+      topic: FocusTopic;
+      profile_version: number;
+      scope_sync: ScopeSyncResult;
+      optimization?: TopicOptimizationReport;
+    }>("/api/interests/topics", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  optimizeFocusTopic: (
+    id: string,
+    payload?: {
+      name?: string;
+      description?: string;
+      aliases?: string[];
+      arxiv_terms?: string[];
+      x_query_terms?: string[];
+      category?: "core" | "emerging" | "adjacent";
+      active?: boolean;
+    }
+  ) =>
+    req<{
+      topic: FocusTopic;
+      profile_version: number;
+      scope_sync: ScopeSyncResult;
+      optimization: TopicOptimizationReport;
+    }>(`/api/interests/topics/${encodeURIComponent(id)}/optimize`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+  patchFocusTopic: (id: string, data: Partial<FocusTopic> & { auto_optimize?: boolean }) =>
+    req<{
+      topic: FocusTopic;
+      profile_version: number;
+      scope_sync: ScopeSyncResult;
+      optimization?: TopicOptimizationReport;
+    }>(`/api/interests/topics/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
   deleteFocusTopic: (id: string) =>
     req<{ deleted: boolean; profile_version: number; scope_sync: ScopeSyncResult }>(
       `/api/interests/topics/${encodeURIComponent(id)}`,

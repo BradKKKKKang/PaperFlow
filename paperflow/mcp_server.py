@@ -17,8 +17,9 @@ from paperflow.llm.embeddings import build_embedder
 from paperflow.pipeline.app_settings import AppSettingsManager
 from paperflow.pipeline.daily import DailyPipeline
 from paperflow.pipeline.deep_read import DeepReader
-from paperflow.pipeline.interest_profile import InterestProfileStore
+from paperflow.pipeline.interest_profile import FocusTopic, InterestProfileStore, TopicCategory, _slugify
 from paperflow.pipeline.semantic_filter import SemanticContentFilter
+from paperflow.pipeline.topic_optimizer import FocusTopicDraft, FocusTopicOptimizer
 from paperflow.pipeline.topic_radar import TopicRadar
 from paperflow.storage.gdrive_sync import ArchiveManager
 from paperflow.storage.lancedb_store import LanceDBStore
@@ -274,6 +275,123 @@ def discover_weekly_topics(force: bool = False, dry_run: bool = False) -> str:
         {
             "run": run.model_dump(),
             "proposals": [p.model_dump() for p in proposals],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+def add_focus_topic(
+    name: str,
+    description: str = "",
+    aliases: list[str] | None = None,
+    arxiv_terms: list[str] | None = None,
+    x_query_terms: list[str] | None = None,
+    category: str = "emerging",
+    auto_optimize: bool = True,
+) -> str:
+    """Add a new Focus Direction with automatic AI semantic, arXiv, and X query optimization."""
+    settings, _, _, llm, _, _, pipeline = _services()
+    store = pipeline.interest_profile_store
+    assert store is not None
+    from paperflow.pipeline.watchlist_evolver import WatchlistStore
+
+    cat_clean: TopicCategory = (
+        category if category in ("core", "emerging", "adjacent") else "emerging"  # type: ignore[assignment]
+    )
+    draft = FocusTopicDraft(
+        name=name.strip(),
+        description=description.strip(),
+        aliases=list(aliases or []),
+        arxiv_terms=list(arxiv_terms or []),
+        x_query_terms=list(x_query_terms or []),
+        category=cat_clean,
+    )
+    if auto_optimize:
+        outcome = FocusTopicOptimizer(store, llm).optimize(draft, existing_source="user")
+        topic = outcome.topic
+        opt_payload = outcome.optimization.model_dump()
+    else:
+        topic = FocusTopic(
+            id=_slugify(draft.name),
+            name=draft.name,
+            description=draft.description,
+            aliases=draft.aliases,
+            arxiv_terms=draft.arxiv_terms,
+            x_query_terms=draft.x_query_terms,
+            category=draft.category,
+            source="user",
+        )
+        opt_payload = {
+            "optimized": False,
+            "mode": "skipped",
+            "arxiv_query_preview": store.build_topic_arxiv_query(topic),
+            "x_query_preview": store._build_focus_x_query(topic),
+        }
+
+    saved = store.upsert_topic(topic, bump_version=True)
+    wl = WatchlistStore(settings.sqlite_path)
+    scope_sync = store.sync_scopes(watchlist_store=wl, config_path=settings.config_path)
+    return json.dumps(
+        {
+            "topic": saved.model_dump(),
+            "profile_version": store.get_profile_version(),
+            "scope_sync": scope_sync,
+            "optimization": opt_payload,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+def optimize_focus_topic(topic_id: str, dry_run: bool = False) -> str:
+    """Run semantic, arXiv, and X query optimization on an existing PaperFlow Focus Direction."""
+    settings, _, _, llm, _, _, pipeline = _services()
+    store = pipeline.interest_profile_store
+    assert store is not None
+    existing = store.get_topic(topic_id)
+    if existing is None:
+        return json.dumps({"error": f"Focus topic not found: {topic_id}"}, ensure_ascii=False)
+
+    draft = FocusTopicDraft(
+        id=existing.id,
+        name=existing.name,
+        description=existing.description,
+        aliases=list(existing.aliases),
+        arxiv_terms=list(existing.arxiv_terms),
+        x_query_terms=list(existing.x_query_terms),
+        category=existing.category,
+        active=existing.active,
+    )
+    outcome = FocusTopicOptimizer(store, llm).optimize(
+        draft,
+        preserve_id=existing.id,
+        existing_source=existing.source,
+    )
+    if dry_run:
+        return json.dumps(
+            {
+                "dry_run": True,
+                "topic": outcome.topic.model_dump(),
+                "optimization": outcome.optimization.model_dump(),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    from paperflow.pipeline.watchlist_evolver import WatchlistStore
+
+    saved = store.upsert_topic(outcome.topic, bump_version=True)
+    wl = WatchlistStore(settings.sqlite_path)
+    scope_sync = store.sync_scopes(watchlist_store=wl, config_path=settings.config_path)
+    return json.dumps(
+        {
+            "topic": saved.model_dump(),
+            "profile_version": store.get_profile_version(),
+            "scope_sync": scope_sync,
+            "optimization": outcome.optimization.model_dump(),
         },
         ensure_ascii=False,
         indent=2,

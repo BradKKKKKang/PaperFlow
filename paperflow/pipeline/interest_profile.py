@@ -51,9 +51,45 @@ _WATCHLIST_SEED_COVERED_TOPIC_IDS = frozenset(
 )
 
 
+def _has_ascii_alnum(text: str) -> bool:
+    return bool(re.search(r"[a-zA-Z0-9]", text or ""))
+
+
 def _slugify(text: str, max_len: int = 48) -> str:
     slug = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")[:max_len]
     return slug or f"topic_{uuid.uuid4().hex[:8]}"
+
+
+_QUERY_NOISE_PREFIX_RE = re.compile(r"^(?:all|ti|abs|au|cat)\s*:\s*", re.I)
+_QUERY_X_OP_RE = re.compile(r"(?:^|\s)(?:-?is:retweet|lang:[a-z]{2}|-?has:\w+)(?=\s|$)", re.I)
+_GRAPHICS_3D_TOPIC_RE = re.compile(
+    r"\b(3dgs|2dgs|4dgs|gaussian\s+splat|nerf|mesh|surface\s+reconstruction|"
+    r"3d\s+reconstruction|scene\s+editing|3d\s+scene|rendering|spatial\s+intelligence)\b",
+    re.I,
+)
+
+
+def _sanitize_query_phrase(term: str) -> str:
+    """Clean a single arXiv/X search phrase by stripping stray operators, quotes, and parens."""
+    clean = str(term or "").strip()
+    if not clean:
+        return ""
+    clean = _QUERY_X_OP_RE.sub(" ", clean)
+    clean = _QUERY_NOISE_PREFIX_RE.sub("", clean)
+    clean = clean.replace('"', "").replace("'", "").replace("(", " ").replace(")", " ")
+    # Remove stray leading/trailing boolean words
+    clean = re.sub(r"^(?:AND|OR|NOT)\s+", "", clean, flags=re.I)
+    clean = re.sub(r"\s+(?:AND|OR|NOT)$", "", clean, flags=re.I)
+    clean = " ".join(clean.split()).strip(" ,;:/|")
+    return clean
+
+
+def _is_ascii_search_term(term: str) -> bool:
+    if not term:
+        return False
+    if re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", term):
+        return False
+    return bool(re.search(r"[A-Za-z0-9]{2,}", term))
 
 
 def _dedup_strings(values: list[str]) -> list[str]:
@@ -981,12 +1017,49 @@ class InterestProfileStore:
             lines.append(f"- [{r.id}] {r.label}{desc}")
         return "\n".join(lines)
 
+    @staticmethod
+    def _arxiv_cat_scope_for_topic(topic: FocusTopic) -> str:
+        hay = " ".join([topic.name, topic.description, *topic.aliases, *topic.arxiv_terms])
+        if _GRAPHICS_3D_TOPIC_RE.search(hay):
+            return "(cat:cs.RO OR cat:cs.AI OR cat:cs.CV OR cat:cs.LG OR cat:cs.GR)"
+        return "(cat:cs.RO OR cat:cs.AI OR cat:cs.CV OR cat:cs.LG)"
+
+    @staticmethod
+    def _format_arxiv_term(term: str) -> str:
+        clean = _sanitize_query_phrase(term)
+        if not clean:
+            return ""
+        return f'all:"{clean}"' if (" " in clean or "-" in clean) else f"all:{clean}"
+
+    @classmethod
+    def _topic_arxiv_clauses(cls, topic: FocusTopic, max_terms: int = 5) -> list[str]:
+        raw_terms = topic.arxiv_terms or topic.aliases[:4] or [topic.name]
+        sanitized = [_sanitize_query_phrase(x) for x in raw_terms]
+        sanitized = [s for s in sanitized if s]
+        ascii_only = [s for s in sanitized if _is_ascii_search_term(s)]
+        chosen = ascii_only if ascii_only else sanitized
+        return [
+            ft
+            for ft in (cls._format_arxiv_term(x) for x in _dedup_strings(chosen)[:max_terms])
+            if ft
+        ]
+
+    @classmethod
+    def build_topic_arxiv_query(cls, topic: FocusTopic) -> str:
+        """Build a single syntactically valid arXiv API search query for one FocusTopic."""
+        clauses = cls._topic_arxiv_clauses(topic, max_terms=5)
+        if not clauses:
+            return ""
+        or_clause = " OR ".join(clauses)
+        cat_scope = cls._arxiv_cat_scope_for_topic(topic)
+        return f"({or_clause}) AND {cat_scope}"
+
     def build_arxiv_extra_queries(self, max_queries: int = 5) -> list[str]:
         """Build bounded, syntactically valid arXiv API queries from active FocusTopics.
 
-        Prioritizes newly added (`user` / `weekly_discovery` / `emerging`) topics first so
-        accepting a new Focus Direction immediately improves arXiv recall, then fills up to
-        `max_queries` with concise grouped core robotics queries.
+        Prioritizes user-submitted and newly discovered (`emerging`) topics (newest first)
+        so adding or optimizing a Focus Direction immediately improves arXiv recall, then
+        fills up to `max_queries` with concise grouped core robotics queries.
         """
         cap = max(1, min(int(max_queries), 6))
         active = self.list_topics(active_only=True)
@@ -994,42 +1067,41 @@ class InterestProfileStore:
             return []
 
         def _priority(t: FocusTopic) -> tuple[int, int, str]:
-            is_new = 0 if (t.source != "seed" or t.category == "emerging") else 1
+            source_rank = 0 if t.source == "user" else (1 if (t.source != "seed" or t.category == "emerging") else 2)
             cat_rank = {"emerging": 0, "core": 1, "adjacent": 2}.get(t.category, 2)
-            return (is_new, cat_rank, t.updated_at or "")
+            # Sort newest updated_at first within the same priority tier
+            return (source_rank, cat_rank, t.updated_at or "")
 
-        ordered = sorted(active, key=_priority)
-        cat_scope = "(cat:cs.RO OR cat:cs.AI OR cat:cs.CV OR cat:cs.LG)"
+        # Two-pass stable sort: newest updated_at first, then source_rank + cat_rank ascending
+        by_recency = sorted(active, key=lambda t: t.updated_at or "", reverse=True)
+        ordered = sorted(by_recency, key=lambda t: (_priority(t)[0], _priority(t)[1]))
 
-        def _format_term(term: str) -> str:
-            clean = term.replace('"', "").strip()
-            if not clean:
-                return ""
-            return f'all:"{clean}"' if (" " in clean or "-" in clean) else f"all:{clean}"
-
-        # Collect per-topic clause lists
-        topic_term_groups: list[list[str]] = []
+        # Collect per-topic (clauses, cat_scope) groups
+        topic_groups: list[tuple[list[str], str]] = []
         for t in ordered:
-            raw_terms = t.arxiv_terms or t.aliases[:3] or [t.name]
-            formatted = [ft for ft in (_format_term(x) for x in raw_terms[:4]) if ft]
+            formatted = self._topic_arxiv_clauses(t, max_terms=4)
             if formatted:
-                topic_term_groups.append(formatted)
+                topic_groups.append((formatted, self._arxiv_cat_scope_for_topic(t)))
 
-        if not topic_term_groups:
+        if not topic_groups:
             return []
 
         queries: list[str] = []
         # If we have more topic groups than max_queries, pair trailing groups together
-        # so core directions still fit cleanly within the polite query budget.
+        # so newest user/emerging directions get dedicated queries while core topics still fit.
         idx = 0
-        while idx < len(topic_term_groups) and len(queries) < cap:
-            remaining_groups = len(topic_term_groups) - idx
+        while idx < len(topic_groups) and len(queries) < cap:
+            remaining_groups = len(topic_groups) - idx
             remaining_slots = cap - len(queries)
             if remaining_groups > remaining_slots and idx >= 1:
-                combined = list(dict.fromkeys(topic_term_groups[idx] + topic_term_groups[idx + 1]))[:6]
+                clauses_a, scope_a = topic_groups[idx]
+                clauses_b, scope_b = topic_groups[idx + 1]
+                combined = list(dict.fromkeys(clauses_a + clauses_b))[:6]
+                cat_scope = scope_a if "cs.GR" in scope_a else scope_b
                 idx += 2
             else:
-                combined = list(dict.fromkeys(topic_term_groups[idx]))[:5]
+                clauses_a, cat_scope = topic_groups[idx]
+                combined = list(dict.fromkeys(clauses_a))[:5]
                 idx += 1
             or_clause = " OR ".join(combined)
             queries.append(f"({or_clause}) AND {cat_scope}")
@@ -1037,21 +1109,27 @@ class InterestProfileStore:
         return queries
 
     @staticmethod
-    def _build_focus_x_query(topic: FocusTopic, max_len: int = 460) -> str:
-        """Build a robotics-contextualized X query that avoids bare ambiguous terms."""
-        terms = _dedup_strings(topic.x_query_terms)[:5]
-        if not terms:
+    def _build_focus_x_query(topic: FocusTopic, max_len: int = 420) -> str:
+        """Build a domain-contextualized X query that avoids bare ambiguous terms."""
+        raw_terms = _dedup_strings(topic.x_query_terms)[:6]
+        if not raw_terms:
             return ""
+        sanitized = [_sanitize_query_phrase(term) for term in raw_terms]
+        sanitized = [s for s in sanitized if s]
+        ascii_terms = [s for s in sanitized if _is_ascii_search_term(s)]
+        usable = ascii_terms[:5] if ascii_terms else sanitized[:5]
+
         formatted_terms: list[str] = []
-        for term in terms:
-            clean = term.replace('"', "").strip()
-            if not clean:
-                continue
+        for clean in usable:
             formatted_terms.append(f'"{clean}"' if (" " in clean or "-" in clean) else clean)
         if not formatted_terms:
             return ""
 
-        context = "(robot OR robotics OR embodied OR manipulation OR humanoid)"
+        hay = " ".join([topic.name, topic.description, *topic.aliases, *usable])
+        if _GRAPHICS_3D_TOPIC_RE.search(hay):
+            context = "(3D OR mesh OR scene OR robot OR robotics OR embodied)"
+        else:
+            context = "(robot OR robotics OR embodied OR manipulation OR humanoid)"
         suffix = f" {context} -is:retweet lang:en"
 
         selected: list[str] = []
@@ -1116,7 +1194,11 @@ class InterestProfileStore:
                     continue
                 focus_id = f"{FOCUS_X_TOPIC_PREFIX}{_slugify(topic.id)}"
                 desired_focus_ids.add(focus_id)
-                search_url = f"https://x.com/search?q={quote_plus(topic.name + ' robotics')}"
+                url_seed = next(
+                    (t for t in topic.x_query_terms if _is_ascii_search_term(t)),
+                    topic.name,
+                )
+                search_url = f"https://x.com/search?q={quote_plus(url_seed)}"
                 tag_topics = _dedup_strings([topic.name, "Robotics", *topic.aliases[:2]])[:5]
                 desired_name = f"X Topic Focus: {topic.name}"
 

@@ -14,6 +14,7 @@ from paperflow.config import load_settings
 from paperflow.llm.cli_auth import (
     _extract_auth_url,
     _extract_device_code,
+    _extract_local_callback_url,
     build_cli_subprocess_env,
     find_cli_binary,
     probe_cli_auth_status,
@@ -337,3 +338,136 @@ def test_save_llm_validation_and_clears_stale_base_url(tmp_path: Path, monkeypat
     assert t_missing["ok"] is False
     assert t_missing["need_install"] is True
     assert t_missing["provider"] == "gemini_cli"
+
+
+def test_extract_auth_url_never_returns_localhost_listener_and_parses_callback():
+    # Chunk 1 of `codex login` only prints the local callback server banner
+    assert _extract_auth_url("Starting local login server on http://localhost:1455.\n") == ""
+    assert _extract_auth_url("Callback ready at http://127.0.0.1:1455/oauth/callback\n") == ""
+
+    full = (
+        "Starting local login server on http://localhost:1455.\n"
+        "If your browser did not open, navigate to this URL to authenticate:\n\n"
+        "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_123"
+        "&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=abc_xyz\n"
+    )
+    auth_url = _extract_auth_url(full)
+    assert auth_url.startswith("https://auth.openai.com/oauth/authorize?")
+    assert _extract_local_callback_url(auth_url) == "http://127.0.0.1:1455/auth/callback"
+    assert _extract_local_callback_url("https://auth.openai.com/codex/device") == ""
+
+
+def test_codex_oauth_split_chunks_and_loopback_callback_forwarding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ws = _make_workspace(tmp_path)
+    fake_home = tmp_path / "home"
+    nvm_bin = fake_home / ".nvm" / "versions" / "node" / "v20.20.1" / "bin"
+    nvm_bin.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+
+    import socket as _socket
+
+    with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        cb_port = s.getsockname()[1]
+
+    state_file = tmp_path / "codex_authed"
+    py_bin = os.sys.executable
+    mock_codex = nvm_bin / "codex"
+    mock_codex.write_text(
+        f"""#!{py_bin}
+import http.server
+import pathlib
+import sys
+import time
+import urllib.parse
+
+state_file = pathlib.Path({str(state_file)!r})
+args = sys.argv[1:]
+if args == ["login", "status"]:
+    if state_file.exists():
+        print("Logged in using ChatGPT")
+        sys.exit(0)
+    print("Not logged in", file=sys.stderr)
+    sys.exit(1)
+
+if args[:1] == ["login"]:
+    port = {cb_port}
+    # Deliberately flush localhost banner BEFORE printing the real auth.openai.com URL
+    print(f"Starting local login server on http://localhost:{{port}}.", flush=True)
+    time.sleep(0.15)
+    url = (
+        f"https://auth.openai.com/oauth/authorize?response_type=code&client_id=test"
+        f"&redirect_uri=http%3A%2F%2F127.0.0.1%3A{{port}}%2Fauth%2Fcallback&state=st_ok_123"
+    )
+    print("If your browser did not open, navigate to this URL to authenticate:\\n", flush=True)
+    print(url, flush=True)
+
+    done = {{"ok": False}}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *a):
+            pass
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path == "/auth/callback" and qs.get("state") == ["st_ok_123"] and qs.get("code") == ["ac.good"]:
+                state_file.write_text("ok", encoding="utf-8")
+                done["ok"] = True
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"Login OK")
+            else:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b"State mismatch")
+
+    srv = http.server.HTTPServer(("127.0.0.1", port), Handler)
+    srv.timeout = 0.2
+    deadline = time.time() + 10.0
+    while not done["ok"] and time.time() < deadline:
+        srv.handle_request()
+    srv.server_close()
+    sys.exit(0 if done["ok"] else 1)
+""",
+        encoding="utf-8",
+    )
+    mock_codex.chmod(0o755)
+
+    app = create_app(root_dir=ws, enable_scheduler=False)
+    client = TestClient(app)
+
+    start = client.post("/api/settings/llm/auth/start", json={"provider": "codex_cli"})
+    assert start.status_code == 200
+    sdata = start.json()
+    sid = sdata["session_id"]
+    assert sdata["status"] == "awaiting_browser"
+    assert sdata["auth_url"].startswith("https://auth.openai.com/oauth/authorize?")
+    assert sdata["callback_url"] == f"http://127.0.0.1:{cb_port}/auth/callback"
+
+    # Reject mismatched host/port callback URL (prevents SSRF)
+    bad_cb = client.post(
+        f"/api/settings/llm/auth/{sid}/input",
+        json={"code": "http://127.0.0.1:9999/auth/callback?code=ac.good&state=st_ok_123"},
+    )
+    assert bad_cb.status_code == 400
+
+    # Forward matching local callback URL -> completes Codex login cleanly
+    good_cb = client.post(
+        f"/api/settings/llm/auth/{sid}/input",
+        json={"code": f"http://127.0.0.1:{cb_port}/auth/callback?code=ac.good&state=st_ok_123"},
+    )
+    assert good_cb.status_code == 200
+
+    final_state = None
+    for _ in range(30):
+        st = client.get(f"/api/settings/llm/auth/{sid}").json()
+        if st["status"] in ("succeeded", "failed"):
+            final_state = st
+            break
+        time.sleep(0.1)
+
+    assert final_state is not None
+    assert final_state["status"] == "succeeded"
+    assert final_state["logged_in"] is True

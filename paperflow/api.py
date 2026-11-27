@@ -32,6 +32,11 @@ from paperflow.pipeline.interest_profile import (
 )
 from paperflow.pipeline.scheduler import build_scheduler, compute_next_cron_iso
 from paperflow.pipeline.semantic_filter import SemanticContentFilter
+from paperflow.pipeline.topic_optimizer import (
+    FocusTopicDraft,
+    FocusTopicOptimizer,
+    TopicOptimizationReport,
+)
 from paperflow.pipeline.topic_radar import TopicRadar
 from paperflow.pipeline.watchlist_evolver import (
     EvolutionPolicy,
@@ -120,6 +125,10 @@ class AppState:
             settings,
             self.interest_profile_store,
             self.repo,
+            self.llm,
+        )
+        self.topic_optimizer = FocusTopicOptimizer(
+            self.interest_profile_store,
             self.llm,
         )
 
@@ -279,6 +288,18 @@ class FocusTopicCreateRequest(BaseModel):
     x_query_terms: list[str] = Field(default_factory=list)
     category: TopicCategory = "emerging"
     active: bool = True
+    auto_optimize: bool = True
+
+
+class FocusTopicOptimizeRequest(BaseModel):
+    id: str = ""
+    name: str = ""
+    description: str | None = None
+    aliases: list[str] | None = None
+    arxiv_terms: list[str] | None = None
+    x_query_terms: list[str] | None = None
+    category: TopicCategory | None = None
+    active: bool | None = None
 
 
 class FocusTopicPatchRequest(BaseModel):
@@ -289,6 +310,7 @@ class FocusTopicPatchRequest(BaseModel):
     x_query_terms: list[str] | None = None
     category: TopicCategory | None = None
     active: bool | None = None
+    auto_optimize: bool = False
 
 
 class AntiRuleCreateRequest(BaseModel):
@@ -1072,32 +1094,142 @@ def create_app(
             "pending_proposals_count": len(pending),
         }
 
+    @app.post("/api/interests/topics/optimize")
+    def optimize_focus_topic_draft(body: FocusTopicOptimizeRequest):
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Topic name is required")
+        draft = FocusTopicDraft(
+            id=body.id.strip(),
+            name=name,
+            description=(body.description or "").strip(),
+            aliases=list(body.aliases or []),
+            arxiv_terms=list(body.arxiv_terms or []),
+            x_query_terms=list(body.x_query_terms or []),
+            category=body.category or "emerging",
+            active=True if body.active is None else body.active,
+        )
+        outcome = state.topic_optimizer.optimize(
+            draft,
+            preserve_id=draft.id or None,
+            existing_source="user",
+        )
+        return {
+            "topic": outcome.topic.model_dump(),
+            "optimization": outcome.optimization.model_dump(),
+        }
+
     @app.post("/api/interests/topics")
     def create_focus_topic(body: FocusTopicCreateRequest):
         name = body.name.strip()
         if not name:
             raise HTTPException(status_code=400, detail="Topic name is required")
-        topic_id = _slugify(body.id or name)
-        topic = FocusTopic(
-            id=topic_id,
-            name=name,
-            description=body.description.strip(),
-            aliases=body.aliases,
-            arxiv_terms=body.arxiv_terms,
-            x_query_terms=body.x_query_terms,
-            category=body.category,
-            active=body.active,
-            source="user",
-        )
+        if body.auto_optimize:
+            draft = FocusTopicDraft(
+                id=body.id.strip(),
+                name=name,
+                description=body.description.strip(),
+                aliases=list(body.aliases),
+                arxiv_terms=list(body.arxiv_terms),
+                x_query_terms=list(body.x_query_terms),
+                category=body.category,
+                active=body.active,
+            )
+            outcome = state.topic_optimizer.optimize(draft, existing_source="user")
+            topic = outcome.topic
+            opt_report = outcome.optimization
+        else:
+            topic_id = _slugify(body.id or name)
+            topic = FocusTopic(
+                id=topic_id,
+                name=name,
+                description=body.description.strip(),
+                aliases=body.aliases,
+                arxiv_terms=body.arxiv_terms,
+                x_query_terms=body.x_query_terms,
+                category=body.category,
+                active=body.active,
+                source="user",
+            )
+            opt_report = TopicOptimizationReport(
+                optimized=False,
+                mode="skipped",
+                provider=state.llm.provider,
+                summary_zh="已按原始输入保存关注方向（未启用自动语义优化）。",
+                arxiv_query_preview=state.interest_profile_store.build_topic_arxiv_query(topic),
+                x_query_preview=state.interest_profile_store._build_focus_x_query(topic),
+            )
         saved = state.interest_profile_store.upsert_topic(topic, bump_version=True)
         scope_sync = state.interest_profile_store.sync_scopes(
             watchlist_store=state.watchlist_store,
             config_path=settings.config_path,
         )
+        # Refresh query previews against the persisted normalized topic
+        opt_report = opt_report.model_copy(
+            update={
+                "arxiv_query_preview": state.interest_profile_store.build_topic_arxiv_query(saved),
+                "x_query_preview": state.interest_profile_store._build_focus_x_query(saved),
+            }
+        )
         return {
             "topic": saved.model_dump(),
             "profile_version": state.interest_profile_store.get_profile_version(),
             "scope_sync": scope_sync,
+            "optimization": opt_report.model_dump(),
+        }
+
+    @app.post("/api/interests/topics/{topic_id}/optimize")
+    def optimize_existing_focus_topic(
+        topic_id: str,
+        body: FocusTopicOptimizeRequest | None = None,
+    ):
+        existing = state.interest_profile_store.get_topic(topic_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Focus topic not found")
+        req = body or FocusTopicOptimizeRequest()
+        draft = FocusTopicDraft(
+            id=existing.id,
+            name=(req.name.strip() if req.name and req.name.strip() else existing.name),
+            description=(
+                req.description.strip()
+                if req.description is not None
+                else existing.description
+            ),
+            aliases=(list(req.aliases) if req.aliases is not None else list(existing.aliases)),
+            arxiv_terms=(
+                list(req.arxiv_terms)
+                if req.arxiv_terms is not None
+                else list(existing.arxiv_terms)
+            ),
+            x_query_terms=(
+                list(req.x_query_terms)
+                if req.x_query_terms is not None
+                else list(existing.x_query_terms)
+            ),
+            category=req.category or existing.category,
+            active=existing.active if req.active is None else req.active,
+        )
+        outcome = state.topic_optimizer.optimize(
+            draft,
+            preserve_id=existing.id,
+            existing_source=existing.source,
+        )
+        saved = state.interest_profile_store.upsert_topic(outcome.topic, bump_version=True)
+        scope_sync = state.interest_profile_store.sync_scopes(
+            watchlist_store=state.watchlist_store,
+            config_path=settings.config_path,
+        )
+        opt_report = outcome.optimization.model_copy(
+            update={
+                "arxiv_query_preview": state.interest_profile_store.build_topic_arxiv_query(saved),
+                "x_query_preview": state.interest_profile_store._build_focus_x_query(saved),
+            }
+        )
+        return {
+            "topic": saved.model_dump(),
+            "profile_version": state.interest_profile_store.get_profile_version(),
+            "scope_sync": scope_sync,
+            "optimization": opt_report.model_dump(),
         }
 
     @app.patch("/api/interests/topics/{topic_id}")
@@ -1105,18 +1237,50 @@ def create_app(
         existing = state.interest_profile_store.get_topic(topic_id)
         if existing is None:
             raise HTTPException(status_code=404, detail="Focus topic not found")
-        updates = {k: v for k, v in body.model_dump().items() if v is not None}
+        updates = {
+            k: v
+            for k, v in body.model_dump().items()
+            if v is not None and k != "auto_optimize"
+        }
         updated = existing.model_copy(update=updates)
+        opt_report: TopicOptimizationReport | None = None
+        if body.auto_optimize:
+            draft = FocusTopicDraft(
+                id=updated.id,
+                name=updated.name,
+                description=updated.description,
+                aliases=list(updated.aliases),
+                arxiv_terms=list(updated.arxiv_terms),
+                x_query_terms=list(updated.x_query_terms),
+                category=updated.category,
+                active=updated.active,
+            )
+            outcome = state.topic_optimizer.optimize(
+                draft,
+                preserve_id=existing.id,
+                existing_source=existing.source,
+            )
+            updated = outcome.topic
+            opt_report = outcome.optimization
         saved = state.interest_profile_store.upsert_topic(updated, bump_version=True)
         scope_sync = state.interest_profile_store.sync_scopes(
             watchlist_store=state.watchlist_store,
             config_path=settings.config_path,
         )
-        return {
+        resp: dict = {
             "topic": saved.model_dump(),
             "profile_version": state.interest_profile_store.get_profile_version(),
             "scope_sync": scope_sync,
         }
+        if opt_report is not None:
+            opt_report = opt_report.model_copy(
+                update={
+                    "arxiv_query_preview": state.interest_profile_store.build_topic_arxiv_query(saved),
+                    "x_query_preview": state.interest_profile_store._build_focus_x_query(saved),
+                }
+            )
+            resp["optimization"] = opt_report.model_dump()
+        return resp
 
     @app.delete("/api/interests/topics/{topic_id}")
     def delete_focus_topic(topic_id: str):

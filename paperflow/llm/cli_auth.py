@@ -10,6 +10,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import termios
@@ -20,6 +21,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -612,8 +616,11 @@ def detect_all_clis(settings_env: Any | None = None, *, probe_auth: bool = True)
     return out
 
 
+_LOCAL_URL_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/|$)", re.I)
+
+
 def _extract_auth_url(clean_text: str) -> str:
-    """Extract the most likely OAuth authorization URL from stripped terminal output."""
+    """Extract the most likely non-local OAuth authorization URL from stripped terminal output."""
     if not clean_text:
         return ""
     # Rejoin soft-wrapped URLs (e.g., lines indented under a URL in narrow TTYs)
@@ -636,15 +643,66 @@ def _extract_auth_url(clean_text: str) -> str:
 
     joined = "\n".join(unwrapped_lines)
     urls = [u.rstrip(".,;:)]}>\"'") for u in _URL_RE.findall(joined)]
-    if not urls:
+    # Never treat localhost callback listener URLs (e.g. http://localhost:1455) as the browser login URL
+    non_local = [u for u in urls if not _LOCAL_URL_RE.match(u)]
+    if not non_local:
         return ""
     for host_hint in _AUTH_URL_PREFERRED_HOSTS:
-        for u in urls:
+        for u in non_local:
             if host_hint in u.lower():
                 return u
-    # Ignore pure localhost callback server URLs when picking the browser login URL
-    non_local = [u for u in urls if not re.match(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?", u, re.I)]
-    return non_local[0] if non_local else urls[0]
+    return non_local[0]
+
+
+def _extract_local_callback_url(auth_url: str) -> str:
+    """Extract canonical local loopback callback endpoint (scheme/host/port/path) from an OAuth redirect_uri."""
+    if not auth_url:
+        return ""
+    try:
+        parsed = urlparse(auth_url)
+        redirects = parse_qs(parsed.query).get("redirect_uri", [])
+        for raw_cb in redirects:
+            cb = urlparse(raw_cb)
+            if (
+                cb.scheme == "http"
+                and (cb.hostname or "").lower() in ("127.0.0.1", "localhost")
+                and cb.port
+                and 1 <= cb.port <= 65535
+            ):
+                path = cb.path or "/"
+                return f"http://127.0.0.1:{cb.port}{path}"
+    except Exception:
+        return ""
+    return ""
+
+
+def _wait_for_port_free(port: int, timeout: float = 1.5) -> bool:
+    """Wait briefly for a loopback TCP port (e.g. Codex OAuth port 1455) to be released."""
+    deadline = time.time() + max(0.1, timeout)
+    while True:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(0.15)
+        try:
+            in_use = sock.connect_ex(("127.0.0.1", port)) == 0
+        except OSError:
+            in_use = False
+        finally:
+            sock.close()
+        if not in_use:
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _is_url_likely_terminated(clean_text: str, url: str) -> bool:
+    """Return True if the extracted URL is followed by whitespace/newline (not mid-chunk)."""
+    if not clean_text or not url:
+        return False
+    if clean_text[-1].isspace():
+        return True
+    tail = clean_text.rstrip(".,;:)]}>\"'")
+    return not tail.endswith(url)
 
 
 def _extract_device_code(clean_text: str) -> str:
@@ -691,6 +749,7 @@ class CLIAuthSession:
     cli_path: str = ""
     status: str = "starting"  # starting | awaiting_browser | awaiting_code | installing | succeeded | failed | cancelled
     auth_url: str = ""
+    callback_url: str = ""
     device_code: str = ""
     needs_code_input: bool = False
     message: str = ""
@@ -701,6 +760,7 @@ class CLIAuthSession:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     _proc: subprocess.Popen | None = field(default=None, repr=False)
+    _pgid: int | None = field(default=None, repr=False)
     _master_fd: int | None = field(default=None, repr=False)
     _stop_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _ready_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -715,6 +775,7 @@ class CLIAuthSession:
                 "kind": self.kind,
                 "status": self.status,
                 "auth_url": self.auth_url,
+                "callback_url": self.callback_url,
                 "device_code": self.device_code,
                 "needs_code_input": self.needs_code_input,
                 "message": self.message,
@@ -746,9 +807,20 @@ class CLIAuthSessionManager:
     def _terminate_session(self, sess: CLIAuthSession, mark_cancelled: bool = False) -> None:
         sess._stop_event.set()
         proc = sess._proc
+        pgid = sess._pgid
+        sess._pgid = None
         if proc is not None and proc.poll() is None:
+            target_pgid = pgid
+            if target_pgid is None:
+                try:
+                    target_pgid = os.getpgid(proc.pid)
+                except Exception:
+                    target_pgid = None
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                if target_pgid is not None:
+                    os.killpg(target_pgid, signal.SIGTERM)
+                else:
+                    proc.terminate()
             except Exception:
                 try:
                     proc.terminate()
@@ -758,9 +830,34 @@ class CLIAuthSessionManager:
                 proc.wait(timeout=1.5)
             except Exception:
                 try:
-                    proc.kill()
+                    if target_pgid is not None:
+                        os.killpg(target_pgid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            if target_pgid is not None:
+                # Reap/terminate any lingering child in the process group (e.g. native codex binary)
+                try:
+                    os.killpg(target_pgid, 0)
+                    time.sleep(0.15)
+                    os.killpg(target_pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 except Exception:
                     pass
+        elif pgid is not None:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+                time.sleep(0.15)
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
         fd = sess._master_fd
         sess._master_fd = None
         if fd is not None:
@@ -808,12 +905,50 @@ class CLIAuthSessionManager:
             raise KeyError("验证会话不存在或已过期")
         if sess.status in ("succeeded", "failed", "cancelled"):
             return sess.to_dict()
+        clean_code = (text or "").replace("\r", "").replace("\n", "").strip()
+        if not clean_code:
+            raise ValueError("请输入授权码或回调链接")
+
+        # Support forwarding a pasted local OAuth callback URL (e.g. http://127.0.0.1:1455/auth/callback?code=...&state=...)
+        # directly to the session's active loopback callback server (useful for remote/LAN browsers or strict browser proxies).
+        with sess._lock:
+            expected_cb = sess.callback_url
+        if expected_cb and clean_code.lower().startswith(("http://127.0.0.1:", "http://localhost:")):
+            submitted = urlparse(clean_code)
+            expected = urlparse(expected_cb)
+            if (
+                submitted.scheme != "http"
+                or (submitted.hostname or "").lower() not in ("127.0.0.1", "localhost")
+                or submitted.port != expected.port
+                or (submitted.path or "/") != (expected.path or "/")
+                or not submitted.query
+            ):
+                raise ValueError("回调链接与当前验证会话不匹配，请粘贴浏览器跳转后的完整回调地址。")
+            proc = sess._proc
+            if proc is None or proc.poll() is not None:
+                raise RuntimeError("本地验证回调服务已结束，请重新点击「重新拉起验证」。")
+            forward_url = f"http://127.0.0.1:{expected.port}{expected.path or '/'}?{submitted.query}"
+            try:
+                with httpx.Client(trust_env=False, timeout=10.0, follow_redirects=False) as client:
+                    resp = client.get(forward_url)
+            except httpx.ConnectError as exc:
+                raise RuntimeError(
+                    f"无法连接本地回调端口 {expected.port}，请重新拉起验证或改用设备码登录。"
+                ) from exc
+            except Exception as exc:
+                raise RuntimeError(f"转发本地回调失败：{exc}") from exc
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"回调校验未通过（HTTP {resp.status_code}），可能是链接已过期或属于旧会话，请重新拉起验证。"
+                )
+            with sess._lock:
+                sess.message = "已收到浏览器回调，正在完成登录..."
+                sess.updated_at = time.time()
+            return sess.to_dict()
+
         fd = sess._master_fd
         if fd is None:
             raise RuntimeError("当前验证进程已结束，请重新发起验证")
-        clean_code = (text or "").replace("\r", "").replace("\n", "").strip()
-        if not clean_code:
-            raise ValueError("请输入授权码")
         try:
             os.write(fd, (clean_code + "\r").encode("utf-8"))
         except OSError as exc:
@@ -853,6 +988,7 @@ class CLIAuthSessionManager:
                 "kind": "auth",
                 "status": "failed",
                 "auth_url": "",
+                "callback_url": "",
                 "device_code": "",
                 "needs_code_input": False,
                 "message": "",
@@ -885,6 +1021,8 @@ class CLIAuthSessionManager:
         self._cancel_active_for_provider(provider_id, "auth")
 
         if provider_id == "codex_cli":
+            if method != "device_auth":
+                _wait_for_port_free(1455, timeout=1.5)
             cmd = [cli_path, "login", "--device-auth"] if method == "device_auth" else [cli_path, "login"]
         elif provider_id == "claude_code":
             cmd = [cli_path, "auth", "login", "--claudeai"]
@@ -924,6 +1062,7 @@ class CLIAuthSessionManager:
             status="starting",
             message=f"正在拉起 {spec['display_name']} 验证界面...",
             _proc=proc,
+            _pgid=proc.pid,
             _master_fd=master_fd,
         )
         with self._lock:
@@ -994,14 +1133,21 @@ class CLIAuthSessionManager:
                             code = _extract_device_code(clean)
                             needs_code = _detect_needs_code_input(clean)
 
-                            if url and not sess.auth_url:
+                            if url and (
+                                not sess.auth_url
+                                or (sess.status == "starting" and url.startswith(sess.auth_url) and len(url) > len(sess.auth_url))
+                            ):
                                 sess.auth_url = url
+                                cb = _extract_local_callback_url(url)
+                                if cb:
+                                    sess.callback_url = cb
                             if code and not sess.device_code:
                                 sess.device_code = code
                             if needs_code:
                                 sess.needs_code_input = True
 
-                            if sess.auth_url or sess.device_code:
+                            url_ready = bool(sess.auth_url) and _is_url_likely_terminated(clean, sess.auth_url)
+                            if url_ready or sess.device_code:
                                 if sess.needs_code_input:
                                     sess.status = "awaiting_code"
                                     sess.message = f"请在浏览器完成 {spec['display_name']} 授权，如页面显示授权码请粘贴到下方。"
@@ -1010,6 +1156,18 @@ class CLIAuthSessionManager:
                                     sess.message = f"已拉起 {spec['display_name']} 授权页面，完成登录后将自动生效。"
                                 sess.updated_at = time.time()
                                 sess._ready_event.set()
+                else:
+                    # Flush a tentatively captured auth URL if no further bytes arrived within select timeout
+                    with sess._lock:
+                        if sess.status == "starting" and sess.auth_url:
+                            if sess.needs_code_input:
+                                sess.status = "awaiting_code"
+                                sess.message = f"请在浏览器完成 {spec['display_name']} 授权，如页面显示授权码请粘贴到下方。"
+                            else:
+                                sess.status = "awaiting_browser"
+                                sess.message = f"已拉起 {spec['display_name']} 授权页面，完成登录后将自动生效。"
+                            sess.updated_at = time.time()
+                            sess._ready_event.set()
 
                 # Check if subprocess exited
                 rc = proc.poll()
@@ -1033,6 +1191,8 @@ class CLIAuthSessionManager:
                         clean = strip_ansi(sess.output)
                         if not sess.auth_url:
                             sess.auth_url = _extract_auth_url(clean)
+                            if sess.auth_url and not sess.callback_url:
+                                sess.callback_url = _extract_local_callback_url(sess.auth_url)
                         if rc == 0 or probe.get("logged_in") is True:
                             sess.status = "succeeded"
                             sess.logged_in = True
@@ -1044,10 +1204,18 @@ class CLIAuthSessionManager:
                             sess.message = "已取消验证"
                         else:
                             tail_lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
-                            err_hint = tail_lines[-1][:240] if tail_lines else f"退出码 {rc}"
+                            low_clean = clean.lower()
+                            if (
+                                sess.provider == "codex_cli"
+                                and ("address already in use" in low_clean or "eaddrinuse" in low_clean or "port 1455" in low_clean)
+                            ):
+                                err_msg = "本地回调端口 1455 已被占用，请关闭其他 Codex 登录进程后重试，或改用「设备码登录」。"
+                            else:
+                                err_hint = tail_lines[-1][:240] if tail_lines else f"退出码 {rc}"
+                                err_msg = f"{spec['display_name']} 登录未完成：{err_hint}"
                             sess.status = "failed"
                             sess.logged_in = False
-                            sess.error = f"{spec['display_name']} 登录未完成：{err_hint}"
+                            sess.error = err_msg
                         sess.updated_at = time.time()
                         sess._ready_event.set()
                     return
@@ -1150,6 +1318,7 @@ class CLIAuthSessionManager:
             status="installing",
             message=f"正在安装 {spec['display_name']} ({npm_pkg})...",
             _proc=proc,
+            _pgid=proc.pid,
         )
         with self._lock:
             self._sessions[sid] = sess

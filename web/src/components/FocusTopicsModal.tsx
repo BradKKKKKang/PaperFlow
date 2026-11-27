@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Clock,
@@ -13,6 +14,7 @@ import {
   ShieldBan,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import {
@@ -22,6 +24,7 @@ import {
   FocusTopic,
   ScopeSyncResult,
   ScreenedRejection,
+  TopicOptimizationReport,
   TopicProposal,
 } from "../api";
 
@@ -178,6 +181,15 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
   const [newTopicCategory, setNewTopicCategory] = useState<FocusTopic["category"]>("emerging");
   const [newTopicArxiv, setNewTopicArxiv] = useState("");
   const [newTopicX, setNewTopicX] = useState("");
+  const [autoOptimizeOnCreate, setAutoOptimizeOnCreate] = useState(true);
+  const [draftPreviewOpt, setDraftPreviewOpt] = useState<TopicOptimizationReport | null>(null);
+
+  // Last optimization result banner (after creating or optimizing a topic)
+  const [lastOptResult, setLastOptResult] = useState<{
+    topic: FocusTopic;
+    optimization: TopicOptimizationReport;
+    scopeSync?: ScopeSyncResult;
+  } | null>(null);
 
   // Inline Edit Focus Topic state
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
@@ -187,6 +199,7 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
   const [editTopicCategory, setEditTopicCategory] = useState<FocusTopic["category"]>("core");
   const [editTopicArxiv, setEditTopicArxiv] = useState("");
   const [editTopicX, setEditTopicX] = useState("");
+  const [editPreviewOpt, setEditPreviewOpt] = useState<TopicOptimizationReport | null>(null);
 
   // Confirm delete inline guards
   const [confirmDeleteTopicId, setConfirmDeleteTopicId] = useState<string | null>(null);
@@ -227,6 +240,9 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
       setProposalFilter("pending");
     }
     setInlineBanner(null);
+    setLastOptResult(null);
+    setDraftPreviewOpt(null);
+    setEditPreviewOpt(null);
     setConfirmDeleteTopicId(null);
     setConfirmDeleteAntiId(null);
     setEditingTopicId(null);
@@ -353,9 +369,41 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
     }
   };
 
+  const handlePreviewOptimizeNewTopic = async () => {
+    if (!newTopicName.trim() || busyKey) return;
+    setBusyKey("preview-opt-new");
+    try {
+      const res = await api.optimizeFocusTopicDraft({
+        name: newTopicName.trim(),
+        description: newTopicDesc.trim(),
+        aliases: parseListInput(newTopicAliases),
+        arxiv_terms: parseListInput(newTopicArxiv),
+        x_query_terms: parseListInput(newTopicX),
+        category: newTopicCategory,
+      });
+      setNewTopicName(res.topic.name);
+      setNewTopicDesc(res.topic.description);
+      setNewTopicAliases(res.topic.aliases.join(", "));
+      setNewTopicArxiv(res.topic.arxiv_terms.join(", "));
+      setNewTopicX(res.topic.x_query_terms.join(", "));
+      setDraftPreviewOpt(res.optimization);
+      // Already optimized in preview so saving won't overwrite manual adjustments or double-run LLM
+      setAutoOptimizeOnCreate(false);
+      onNotify(
+        res.optimization.mode === "llm"
+          ? `${aiName} 语义与检索词预优化完成，可微调后保存`
+          : "已完成本地规则语义补全，可微调后保存"
+      );
+    } catch (err) {
+      onNotify(`预优化失败: ${(err as Error).message}`, "err");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleCreateTopic = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTopicName.trim() || !newTopicDesc.trim()) return;
+    if (!newTopicName.trim()) return;
     setBusyKey("create-topic");
     try {
       const res = await api.createFocusTopic({
@@ -365,6 +413,7 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
         arxiv_terms: parseListInput(newTopicArxiv),
         x_query_terms: parseListInput(newTopicX),
         category: newTopicCategory,
+        auto_optimize: autoOptimizeOnCreate,
       });
       setNewTopicName("");
       setNewTopicDesc("");
@@ -372,13 +421,89 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
       setNewTopicArxiv("");
       setNewTopicX("");
       setNewTopicCategory("emerging");
+      setAutoOptimizeOnCreate(true);
+      setDraftPreviewOpt(null);
       setShowAddTopic(false);
       await loadProfile();
       onUpdated();
-      setInlineBanner(buildScopeSyncSummary(`已新增方向「${res.topic.name}」`, res.scope_sync));
-      onNotify(`已新增关注方向：${res.topic.name}`);
+      if (res.optimization?.optimized) {
+        setInlineBanner(null);
+        setLastOptResult({
+          topic: res.topic,
+          optimization: res.optimization,
+          scopeSync: res.scope_sync,
+        });
+        onNotify(
+          res.optimization.mode === "llm"
+            ? `已新增并完成 ${aiName} 语义与检索词优化：${res.topic.name}`
+            : `已新增并自动补全检索词：${res.topic.name}`
+        );
+      } else {
+        setLastOptResult(null);
+        setInlineBanner(buildScopeSyncSummary(`已新增方向「${res.topic.name}」`, res.scope_sync));
+        onNotify(`已新增关注方向：${res.topic.name}`);
+      }
     } catch (err) {
       onNotify(`新增方向失败: ${(err as Error).message}`, "err");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleOptimizeExistingTopic = async (t: FocusTopic) => {
+    if (busyKey) return;
+    setBusyKey(`opt-topic:${t.id}`);
+    try {
+      const res = await api.optimizeFocusTopic(t.id);
+      await loadProfile();
+      onUpdated();
+      setInlineBanner(null);
+      setLastOptResult({
+        topic: res.topic,
+        optimization: res.optimization,
+        scopeSync: res.scope_sync,
+      });
+      if (editingTopicId === t.id) {
+        setEditTopicName(res.topic.name);
+        setEditTopicDesc(res.topic.description);
+        setEditTopicAliases(res.topic.aliases.join(", "));
+        setEditTopicArxiv(res.topic.arxiv_terms.join(", "));
+        setEditTopicX(res.topic.x_query_terms.join(", "));
+      }
+      onNotify(
+        res.optimization.mode === "llm"
+          ? `已完成 ${aiName} 语义与 arXiv/X 检索词优化：${res.topic.name}`
+          : `已完成本地规则检索词补全：${res.topic.name}`
+      );
+    } catch (err) {
+      onNotify(`优化方向失败: ${(err as Error).message}`, "err");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handlePreviewOptimizeEditTopic = async (id: string) => {
+    if (!editTopicName.trim() || busyKey) return;
+    setBusyKey(`preview-opt-edit:${id}`);
+    try {
+      const res = await api.optimizeFocusTopicDraft({
+        id,
+        name: editTopicName.trim(),
+        description: editTopicDesc.trim(),
+        aliases: parseListInput(editTopicAliases),
+        arxiv_terms: parseListInput(editTopicArxiv),
+        x_query_terms: parseListInput(editTopicX),
+        category: editTopicCategory,
+      });
+      setEditTopicName(res.topic.name);
+      setEditTopicDesc(res.topic.description);
+      setEditTopicAliases(res.topic.aliases.join(", "));
+      setEditTopicArxiv(res.topic.arxiv_terms.join(", "));
+      setEditTopicX(res.topic.x_query_terms.join(", "));
+      setEditPreviewOpt(res.optimization);
+      onNotify(`已生成 ${aiName} 优化建议，确认后点击「保存并同步」生效`);
+    } catch (err) {
+      onNotify(`优化建议生成失败: ${(err as Error).message}`, "err");
     } finally {
       setBusyKey(null);
     }
@@ -392,12 +517,13 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
     setEditTopicCategory(t.category);
     setEditTopicArxiv(t.arxiv_terms.join(", "));
     setEditTopicX(t.x_query_terms.join(", "));
+    setEditPreviewOpt(null);
     setConfirmDeleteTopicId(null);
   };
 
   const handleSaveTopicEdit = async (e: React.FormEvent, id: string) => {
     e.preventDefault();
-    if (!editTopicName.trim() || !editTopicDesc.trim()) return;
+    if (!editTopicName.trim()) return;
     setBusyKey(`edit-topic:${id}`);
     try {
       const res = await api.patchFocusTopic(id, {
@@ -409,8 +535,10 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
         category: editTopicCategory,
       });
       setEditingTopicId(null);
+      setEditPreviewOpt(null);
       await loadProfile();
       onUpdated();
+      setLastOptResult(null);
       setInlineBanner(buildScopeSyncSummary(`已更新方向「${res.topic.name}」`, res.scope_sync));
       onNotify(`已保存方向修改：${res.topic.name}`);
     } catch (err) {
@@ -614,8 +742,142 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
           </div>
         </div>
 
+        {/* Rich AI Optimization Summary Card after creating or optimizing a topic */}
+        {lastOptResult && (
+          <div className="pf-focus-opt-card" role="status">
+            <div className="pf-focus-opt-head">
+              <div className="pf-focus-opt-title-wrap">
+                <Sparkles size={14} />
+                <strong>已优化「{lastOptResult.topic.name}」</strong>
+                <span className="pf-focus-scope-pill">
+                  {lastOptResult.optimization.mode === "llm"
+                    ? `${aiName} 语义与检索词优化`
+                    : "本地规则补全"}
+                </span>
+              </div>
+              <div className="pf-focus-confirm-actions">
+                <button
+                  type="button"
+                  className="pf-pill-btn pf-focus-compact-btn"
+                  onClick={() => {
+                    setTab("profile");
+                    startEditTopic(lastOptResult.topic);
+                  }}
+                >
+                  <Pencil size={11} />
+                  <span>微调编辑</span>
+                </button>
+                {onTriggerSync && (
+                  <button
+                    type="button"
+                    className="pf-pill-btn ai pf-focus-compact-btn"
+                    onClick={() => {
+                      onTriggerSync();
+                      onClose();
+                    }}
+                  >
+                    <RefreshCw size={12} />
+                    <span>立即同步新范围</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pf-icon-btn pf-focus-mini-close"
+                  aria-label="关闭优化摘要"
+                  onClick={() => setLastOptResult(null)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+
+            {lastOptResult.optimization.summary_zh && (
+              <p className="pf-focus-opt-summary">{lastOptResult.optimization.summary_zh}</p>
+            )}
+
+            {lastOptResult.optimization.changes_zh.length > 0 && (
+              <div className="pf-focus-opt-changes">
+                {lastOptResult.optimization.changes_zh.map((chg, idx) => (
+                  <span key={`${chg}-${idx}`} className="pf-focus-opt-change-pill">
+                    <Check size={10} />
+                    <span>{chg}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {(lastOptResult.optimization.overlap_warnings_zh.length > 0 ||
+              lastOptResult.optimization.warning) && (
+              <div className="pf-focus-opt-warn">
+                <AlertTriangle size={12} />
+                <span>
+                  {[
+                    lastOptResult.optimization.warning,
+                    ...lastOptResult.optimization.overlap_warnings_zh,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </div>
+            )}
+
+            <div className="pf-focus-opt-terms">
+              {lastOptResult.topic.arxiv_terms.length > 0 && (
+                <div className="pf-focus-opt-term-row">
+                  <span className="pf-focus-scope-label">arXiv</span>
+                  <div className="pf-wl-tags">
+                    {lastOptResult.topic.arxiv_terms.map((term) => (
+                      <span key={term} className="pf-focus-query-pill">
+                        {term}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {lastOptResult.topic.x_query_terms.length > 0 && (
+                <div className="pf-focus-opt-term-row">
+                  <span className="pf-focus-scope-label">X 话题</span>
+                  <div className="pf-wl-tags">
+                    {lastOptResult.topic.x_query_terms.map((term) => (
+                      <span key={term} className="pf-focus-query-pill x">
+                        {term}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {(lastOptResult.optimization.arxiv_query_preview ||
+              lastOptResult.optimization.x_query_preview) && (
+              <details className="pf-focus-opt-details">
+                <summary>查看生成的 arXiv / X 检索式与同步状态</summary>
+                <div className="pf-focus-opt-query-box">
+                  {lastOptResult.optimization.arxiv_query_preview && (
+                    <div className="pf-focus-opt-query-line">
+                      <span>arXiv Query</span>
+                      <code>{lastOptResult.optimization.arxiv_query_preview}</code>
+                    </div>
+                  )}
+                  {lastOptResult.optimization.x_query_preview && (
+                    <div className="pf-focus-opt-query-line">
+                      <span>X Query</span>
+                      <code>{lastOptResult.optimization.x_query_preview}</code>
+                    </div>
+                  )}
+                  {lastOptResult.scopeSync && (
+                    <div className="pf-focus-opt-sync-note">
+                      {buildScopeSyncSummary("范围同步", lastOptResult.scopeSync)}
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
+          </div>
+        )}
+
         {/* Inline Confirmation Banner after scope updates */}
-        {inlineBanner && (
+        {inlineBanner && !lastOptResult && (
           <div className="pf-focus-confirm-banner" role="status">
             <div className="pf-focus-confirm-text">
               <CheckCircle2 size={15} />
@@ -902,12 +1164,14 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
               <form className="pf-focus-form-card" onSubmit={(e) => void handleCreateTopic(e)}>
                 <div className="pf-focus-form-head">
                   <strong>新增关注方向</strong>
-                  <span className="pf-meta-muted">保存后自动同步 arXiv 检索、X 话题与语义过滤</span>
+                  <span className="pf-meta-muted">
+                    输入可简略，提交后自动做一轮 {aiName} 语义、arXiv 与 X 检索词优化
+                  </span>
                 </div>
                 <div className="pf-focus-form-row two">
                   <input
                     required
-                    placeholder="方向名称（如 Tactile Dexterous Manipulation）"
+                    placeholder="方向名称（如 3DGS、触觉灵巧操作、VLA 后训练）"
                     value={newTopicName}
                     onChange={(e) => setNewTopicName(e.target.value)}
                   />
@@ -922,47 +1186,130 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
                   </select>
                 </div>
                 <textarea
-                  required
                   rows={2}
-                  placeholder={`语义描述：用自然语言说明关注范围，${aiName} 会按语义相关性匹配论文、博客与 X 讨论，而非死板关键词匹配...`}
+                  placeholder={`可选：用自然语言简述你关心的子方向或想法（如“关注 3DGS + agentic、物体移动、3DGS 转 mesh”），留空或写得笼统时 ${aiName} 会自动补全语义边界与英文检索词...`}
                   value={newTopicDesc}
                   onChange={(e) => setNewTopicDesc(e.target.value)}
                 />
                 <input
-                  placeholder="别名与相关术语（逗号分隔，如 tactile VLA, visuotactile, force-aware policy）"
+                  placeholder="可选：别名与相关术语（逗号分隔，留空自动扩展）"
                   value={newTopicAliases}
                   onChange={(e) => setNewTopicAliases(e.target.value)}
                 />
                 <div className="pf-focus-form-row two">
                   <input
-                    placeholder="可选：arXiv 检索词（逗号分隔，留空自动生成）"
+                    placeholder={`可选：arXiv 检索词（留空由 ${aiName} 自动优化生成）`}
                     value={newTopicArxiv}
                     onChange={(e) => setNewTopicArxiv(e.target.value)}
                   />
                   <input
-                    placeholder="可选：X 话题查询词（逗号分隔）"
+                    placeholder={`可选：X 话题查询词（留空由 ${aiName} 自动优化生成）`}
                     value={newTopicX}
                     onChange={(e) => setNewTopicX(e.target.value)}
                   />
                 </div>
-                <div className="pf-focus-form-foot">
-                  <button
-                    type="button"
-                    className="pf-pill-btn"
-                    onClick={() => setShowAddTopic(false)}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="submit"
-                    className="pf-pill-btn ai"
-                    disabled={
-                      !newTopicName.trim() || !newTopicDesc.trim() || busyKey === "create-topic"
-                    }
-                  >
-                    {busyKey === "create-topic" && <Loader2 size={13} className="spin" />}
-                    <span>保存并同步范围</span>
-                  </button>
+
+                {draftPreviewOpt && (
+                  <div className="pf-focus-opt-inline-preview">
+                    <div className="pf-focus-opt-inline-head">
+                      <Sparkles size={12} />
+                      <span>
+                        {draftPreviewOpt.mode === "llm"
+                          ? `${aiName} 预优化结果已填入表单，可微调后保存`
+                          : "已按本地规则补全表单，可微调后保存"}
+                      </span>
+                    </div>
+                    {draftPreviewOpt.summary_zh && (
+                      <p className="pf-focus-opt-inline-text">{draftPreviewOpt.summary_zh}</p>
+                    )}
+                    {draftPreviewOpt.overlap_warnings_zh.length > 0 && (
+                      <div className="pf-focus-opt-warn">
+                        <AlertTriangle size={12} />
+                        <span>{draftPreviewOpt.overlap_warnings_zh.join(" · ")}</span>
+                      </div>
+                    )}
+                    {(draftPreviewOpt.arxiv_query_preview || draftPreviewOpt.x_query_preview) && (
+                      <div className="pf-focus-opt-query-box compact">
+                        {draftPreviewOpt.arxiv_query_preview && (
+                          <div className="pf-focus-opt-query-line">
+                            <span>arXiv</span>
+                            <code>{draftPreviewOpt.arxiv_query_preview}</code>
+                          </div>
+                        )}
+                        {draftPreviewOpt.x_query_preview && (
+                          <div className="pf-focus-opt-query-line">
+                            <span>X</span>
+                            <code>{draftPreviewOpt.x_query_preview}</code>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="pf-focus-form-foot spread">
+                  <label className="pf-focus-opt-toggle">
+                    <input
+                      type="checkbox"
+                      checked={autoOptimizeOnCreate}
+                      onChange={(e) => setAutoOptimizeOnCreate(e.target.checked)}
+                    />
+                    <span>提交时自动执行 {aiName} 语义与 arXiv/X 检索词优化</span>
+                  </label>
+                  <div className="pf-focus-form-foot-btns">
+                    <button
+                      type="button"
+                      className="pf-pill-btn"
+                      onClick={() => {
+                        setShowAddTopic(false);
+                        setDraftPreviewOpt(null);
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="pf-pill-btn"
+                      disabled={!newTopicName.trim() || Boolean(busyKey)}
+                      onClick={() => void handlePreviewOptimizeNewTopic()}
+                      title={`先让 ${aiName} 优化语义描述、别名与 arXiv/X 检索词并预览微调`}
+                    >
+                      {busyKey === "preview-opt-new" ? (
+                        <Loader2 size={12} className="spin" />
+                      ) : (
+                        <Wand2 size={12} />
+                      )}
+                      <span>
+                        {busyKey === "preview-opt-new"
+                          ? "预优化中..."
+                          : draftPreviewOpt
+                            ? "重新预优化"
+                            : `${aiName} 预优化`}
+                      </span>
+                    </button>
+                    <button
+                      type="submit"
+                      className="pf-pill-btn ai"
+                      disabled={!newTopicName.trim() || Boolean(busyKey)}
+                    >
+                      {busyKey === "create-topic" ? (
+                        <Loader2 size={13} className="spin" />
+                      ) : autoOptimizeOnCreate ? (
+                        <Sparkles size={13} />
+                      ) : (
+                        <Check size={13} />
+                      )}
+                      <span>
+                        {busyKey === "create-topic"
+                          ? autoOptimizeOnCreate
+                            ? `${aiName} 语义优化中...`
+                            : "保存中..."
+                          : autoOptimizeOnCreate
+                            ? "保存并 AI 优化"
+                            : "保存并同步范围"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -982,6 +1329,9 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
                   const isConfirmingDel = confirmDeleteTopicId === t.id;
                   const isToggling = busyKey === `toggle-topic:${t.id}`;
                   const isDeleting = busyKey === `del-topic:${t.id}`;
+                  const isOptimizing = busyKey === `opt-topic:${t.id}`;
+                  const needsQueryOptimization =
+                    t.active && (t.arxiv_terms.length === 0 || t.x_query_terms.length === 0);
                   return (
                     <div
                       key={t.id}
@@ -991,6 +1341,22 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
                         <div className="pf-focus-topic-meta">
                           <strong>{t.name}</strong>
                           {!t.active && <span className="pf-wl-quiet-note">已暂停</span>}
+                          {needsQueryOptimization && (
+                            <button
+                              type="button"
+                              className="pf-focus-sparse-btn"
+                              disabled={Boolean(busyKey)}
+                              onClick={() => void handleOptimizeExistingTopic(t)}
+                              title={`该方向缺少 arXiv 或 X 检索词，点击一键运行 ${aiName} 语义与检索词优化`}
+                            >
+                              {isOptimizing ? (
+                                <Loader2 size={10} className="spin" />
+                              ) : (
+                                <Sparkles size={10} />
+                              )}
+                              <span>{isOptimizing ? "优化中..." : "一键 AI 优化检索词"}</span>
+                            </button>
+                          )}
                         </div>
 
                         <div className="pf-focus-topic-actions">
@@ -1015,6 +1381,20 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
                             </div>
                           ) : (
                             <>
+                              <button
+                                type="button"
+                                className="pf-icon-btn"
+                                aria-label={`AI 优化方向 ${t.name}`}
+                                title={`${aiName} 语义、arXiv 与 X 检索词优化`}
+                                disabled={Boolean(busyKey)}
+                                onClick={() => void handleOptimizeExistingTopic(t)}
+                              >
+                                {isOptimizing ? (
+                                  <Loader2 size={13} className="spin" />
+                                ) : (
+                                  <Sparkles size={13} />
+                                )}
+                              </button>
                               <button
                                 type="button"
                                 className="pf-icon-btn"
@@ -1055,6 +1435,42 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
                       {!isEditing ? (
                         <>
                           <p className="pf-focus-topic-desc">{t.description}</p>
+                          {(t.arxiv_terms.length > 0 || t.x_query_terms.length > 0) && (
+                            <div className="pf-focus-topic-queries">
+                              {t.arxiv_terms.length > 0 && (
+                                <span
+                                  className="pf-focus-query-group"
+                                  title={`arXiv 检索词：${t.arxiv_terms.join(" · ")}`}
+                                >
+                                  <span className="pf-focus-query-label">arXiv</span>
+                                  {t.arxiv_terms.slice(0, 3).map((term) => (
+                                    <span key={term} className="pf-focus-query-pill">
+                                      {term}
+                                    </span>
+                                  ))}
+                                  {t.arxiv_terms.length > 3 && (
+                                    <span className="pf-meta-muted">+{t.arxiv_terms.length - 3}</span>
+                                  )}
+                                </span>
+                              )}
+                              {t.x_query_terms.length > 0 && (
+                                <span
+                                  className="pf-focus-query-group"
+                                  title={`X 话题查询词：${t.x_query_terms.join(" · ")}`}
+                                >
+                                  <span className="pf-focus-query-label">X</span>
+                                  {t.x_query_terms.slice(0, 3).map((term) => (
+                                    <span key={term} className="pf-focus-query-pill x">
+                                      {term}
+                                    </span>
+                                  ))}
+                                  {t.x_query_terms.length > 3 && (
+                                    <span className="pf-meta-muted">+{t.x_query_terms.length - 3}</span>
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <div className="pf-focus-topic-foot">
                             <div className="pf-wl-tags">
                               {t.aliases.slice(0, 6).map((a) => (
@@ -1094,11 +1510,10 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
                             </select>
                           </div>
                           <textarea
-                            required
                             rows={2}
                             value={editTopicDesc}
                             onChange={(e) => setEditTopicDesc(e.target.value)}
-                            placeholder="语义描述"
+                            placeholder="语义描述（可选，或点击下方 AI 优化自动生成）"
                           />
                           <input
                             value={editTopicAliases}
@@ -1117,18 +1532,46 @@ export const FocusTopicsModal: React.FC<FocusTopicsModalProps> = ({
                               placeholder="X 话题检索词（逗号分隔）"
                             />
                           </div>
+                          {editPreviewOpt && (
+                            <div className="pf-focus-opt-inline-preview">
+                              <div className="pf-focus-opt-inline-head">
+                                <Sparkles size={12} />
+                                <span>{editPreviewOpt.summary_zh || "已生成语义与检索词优化建议"}</span>
+                              </div>
+                            </div>
+                          )}
                           <div className="pf-focus-form-foot">
                             <button
                               type="button"
                               className="pf-pill-btn"
-                              onClick={() => setEditingTopicId(null)}
+                              disabled={!editTopicName.trim() || Boolean(busyKey)}
+                              onClick={() => void handlePreviewOptimizeEditTopic(t.id)}
+                            >
+                              {busyKey === `preview-opt-edit:${t.id}` ? (
+                                <Loader2 size={12} className="spin" />
+                              ) : (
+                                <Wand2 size={12} />
+                              )}
+                              <span>
+                                {busyKey === `preview-opt-edit:${t.id}`
+                                  ? "优化中..."
+                                  : `${aiName} 优化语义与检索词`}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="pf-pill-btn"
+                              onClick={() => {
+                                setEditingTopicId(null);
+                                setEditPreviewOpt(null);
+                              }}
                             >
                               取消
                             </button>
                             <button
                               type="submit"
                               className="pf-pill-btn ai"
-                              disabled={busyKey === `edit-topic:${t.id}`}
+                              disabled={!editTopicName.trim() || Boolean(busyKey)}
                             >
                               {busyKey === `edit-topic:${t.id}` && (
                                 <Loader2 size={12} className="spin" />
