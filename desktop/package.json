@@ -1,0 +1,70 @@
+{
+  "name": "paperflow-desktop",
+  "productName": "PaperFlow",
+  "version": "1.0.0",
+  "description": "PaperFlow — Frontier Robotics & AI Research Reader",
+  "homepage": "https://paperflow.app",
+  "main": "main.js",
+  "author": "PaperFlow",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --linux dir",
+    "dist:linux": "electron-builder --linux AppImage deb"
+  },
+  "devDependencies": {
+    "electron": "31.7.7",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.paperflow.desktop",
+    "productName": "PaperFlow",
+    "compression": "normal",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "offline.html",
+      "settings.html",
+      "assets/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/icons",
+      "executableName": "paperflow",
+      "category": "Science;Education;Utility",
+      "maintainer": "PaperFlow <local@paperflow.app>",
+      "desktop": {
+        "Name": "PaperFlow",
+        "GenericName": "Robotics & AI Research Reader",
+        "Comment": "Local-first Frontier Robotics & AI Paper Intelligence",
+        "StartupWMClass": "PaperFlow",
+        "Keywords": "paper;arxiv;robotics;ai;research;reader;"
+      }
+    },
+    "appImage": {
+      "artifactName": "PaperFlow-${version}-x86_64.AppImage"
+    },
+    "deb": {
+      "packageName": "paperflow-desktop",
+      "artifactName": "paperflow_${version}_amd64.deb",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0"
+      ]
+    }
+  }
+}

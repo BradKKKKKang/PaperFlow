@@ -1,0 +1,17 @@
+[Unit]
+Description=PaperFlow Local Research Hub (FastAPI + Scheduler + Web/PWA)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/paperflow
+# Respects PAPERFLOW_HOST / PAPERFLOW_PORT from .env (pass --host 0.0.0.0 for LAN access)
+ExecStart=%h/paperflow/.venv/bin/paperflow serve
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=XDG_RUNTIME_DIR=%t
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+
+[Install]
+WantedBy=default.target

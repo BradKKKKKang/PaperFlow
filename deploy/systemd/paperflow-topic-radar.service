@@ -1,0 +1,11 @@
+[Unit]
+Description=PaperFlow Weekly Emerging Topic Radar Discovery
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/paperflow
+ExecStart=%h/paperflow/.venv/bin/paperflow discover-topics
+Environment=PYTHONUNBUFFERED=1
+Environment=XDG_RUNTIME_DIR=%t
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus

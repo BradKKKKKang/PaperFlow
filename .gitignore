@@ -1,0 +1,35 @@
+# Python & testing
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Local secrets & auth tokens (NEVER commit)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Local SQLite DB, backups, LanceDB vector store & archives
+data/
+
+# Frontend & Desktop dependencies / packaged binaries
+web/node_modules/
+web/dist/
+desktop/node_modules/
+desktop/dist/
+
+# Personal workstation ops skill (contains local LAN IP/paths) & external cloned repos
+skills/paperflow/
+skills/external/
+
+# OS & temporary files
+.DS_Store
+*.log
+*.bak

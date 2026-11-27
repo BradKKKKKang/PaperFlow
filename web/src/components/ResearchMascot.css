@@ -1,0 +1,713 @@
+/* === PaperFlow Research Companion Mascot (Apple Frosted Glass Craft) === */
+
+.pf-mascot-root {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  --pf-mascot-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --pf-mascot-safe-right: env(safe-area-inset-right, 0px);
+}
+
+.pf-mascot-root[data-dragging="true"],
+.pf-mascot-root[data-animating="true"] {
+  will-change: transform;
+}
+
+.pf-mascot-root[data-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease-out;
+}
+
+.pf-mascot-root[data-hidden="false"] {
+  opacity: 1;
+  transition: opacity 180ms ease-out;
+}
+
+.pf-mascot-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+/* === Theme Tokens (Scoped to Light & Dark) === */
+.pf-mascot-root.is-light {
+  --pfm-glass-bg: rgba(255, 255, 255, 0.72);
+  --pfm-glass-bg-hover: rgba(255, 255, 255, 0.82);
+  --pfm-glass-solid: #ffffff;
+  --pfm-popover-bg: rgba(252, 252, 253, 0.86);
+  --pfm-border: rgba(0, 0, 0, 0.09);
+  --pfm-border-top: rgba(255, 255, 255, 0.94);
+  --pfm-border-left: rgba(255, 255, 255, 0.74);
+  --pfm-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.1),
+    0 2px 6px rgba(0, 0, 0, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.05);
+  --pfm-shadow-lifted:
+    0 18px 42px rgba(0, 0, 0, 0.14),
+    0 4px 10px rgba(0, 0, 0, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.06);
+  --pfm-text: #1d1d1f;
+  --pfm-text-secondary: #515154;
+  --pfm-text-muted: #6e6e73;
+  --pfm-control-bg: rgba(118, 118, 128, 0.09);
+  --pfm-control-hover: rgba(118, 118, 128, 0.16);
+  --pfm-control-active: #ffffff;
+  --pfm-accent: #0071e3;
+  --pfm-accent-tint: rgba(0, 113, 227, 0.1);
+  --pfm-divider: rgba(0, 0, 0, 0.07);
+}
+
+.pf-mascot-root.is-dark {
+  --pfm-glass-bg: rgba(28, 28, 32, 0.68);
+  --pfm-glass-bg-hover: rgba(38, 38, 43, 0.78);
+  --pfm-glass-solid: #1c1c1e;
+  --pfm-popover-bg: rgba(26, 26, 30, 0.86);
+  --pfm-border: rgba(255, 255, 255, 0.12);
+  --pfm-border-top: rgba(255, 255, 255, 0.28);
+  --pfm-border-left: rgba(255, 255, 255, 0.18);
+  --pfm-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.48),
+    0 2px 8px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.42);
+  --pfm-shadow-lifted:
+    0 20px 48px rgba(0, 0, 0, 0.6),
+    0 4px 12px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.48);
+  --pfm-text: #f5f5f7;
+  --pfm-text-secondary: #a1a1a6;
+  --pfm-text-muted: #8e8e93;
+  --pfm-control-bg: rgba(255, 255, 255, 0.08);
+  --pfm-control-hover: rgba(255, 255, 255, 0.14);
+  --pfm-control-active: rgba(255, 255, 255, 0.16);
+  --pfm-accent: #0a84ff;
+  --pfm-accent-tint: rgba(10, 132, 255, 0.18);
+  --pfm-divider: rgba(255, 255, 255, 0.09);
+}
+
+/* === Main Apple Frosted Squircle Pod === */
+.pf-mascot-pod {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  padding: 4px;
+  border-radius: 26px;
+  background: var(--pfm-glass-bg);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--pfm-border);
+  border-top-color: var(--pfm-border-top);
+  border-left-color: var(--pfm-border-left);
+  box-shadow: var(--pfm-shadow);
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  transform: scale(1);
+  transition:
+    transform 140ms ease-out,
+    background-color 160ms ease-out,
+    box-shadow 160ms ease-out;
+}
+
+.pf-mascot-pod:hover {
+  background: var(--pfm-glass-bg-hover);
+  box-shadow: var(--pfm-shadow-lifted);
+}
+
+.pf-mascot-pod:focus-visible {
+  outline: 2px solid var(--pfm-accent);
+  outline-offset: 2px;
+}
+
+.pf-mascot-pod[data-pressed="true"]:not([data-dragging="true"]),
+.pf-mascot-pod:active:not([data-dragging="true"]) {
+  transform: scale(0.95);
+  transition: transform 100ms ease-out;
+}
+
+.pf-mascot-pod[data-dragging="true"] {
+  cursor: grabbing;
+  transform: scale(1.04);
+  box-shadow: var(--pfm-shadow-lifted);
+  transition: transform 120ms ease-out;
+}
+
+/* Open Mascot SVG Stage inside Frosted Pod */
+.pf-mascot-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pf-mascot-stage svg {
+  width: 100%;
+  height: 100%;
+  min-width: 68px;
+  min-height: 68px;
+  display: block;
+}
+
+/* Make the vendored open-mascot stage background transparent so frosted glass shows cleanly */
+.pf-mascot-stage svg > rect:first-of-type {
+  fill: transparent !important;
+}
+
+/* === Subtle Hover Micro-Controls === */
+.pf-mascot-controls-bridge {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  padding-bottom: 6px;
+  display: flex;
+  justify-content: flex-end;
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+
+.pf-mascot-anchor:hover .pf-mascot-controls-bridge,
+.pf-mascot-anchor:focus-within .pf-mascot-controls-bridge,
+.pf-mascot-root[data-popover-open="true"] .pf-mascot-controls-bridge {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.pf-mascot-root[data-dragging="true"] .pf-mascot-controls-bridge {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (hover: none) {
+  .pf-mascot-controls-bridge {
+    opacity: 0.92;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+}
+
+.pf-mascot-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--pfm-glass-bg);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--pfm-border);
+  border-top-color: var(--pfm-border-top);
+  box-shadow: var(--pfm-shadow);
+}
+
+.pf-mascot-mini-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pfm-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out, transform 100ms ease-out;
+}
+
+.pf-mascot-mini-btn:hover {
+  background: var(--pfm-control-hover);
+  color: var(--pfm-text);
+}
+
+.pf-mascot-mini-btn:active {
+  transform: scale(0.92);
+}
+
+.pf-mascot-mini-btn[aria-expanded="true"] {
+  background: var(--pfm-accent-tint);
+  color: var(--pfm-accent);
+}
+
+.pf-mascot-mini-btn:focus-visible {
+  outline: 2px solid var(--pfm-accent);
+  outline-offset: 1px;
+}
+
+/* === Optional Status Caption Pill (Side-Docked, Never Clips Viewport) === */
+.pf-mascot-status-pill {
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 10px);
+  transform: translateY(-50%);
+  max-width: 152px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--pfm-glass-bg);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--pfm-border);
+  border-top-color: var(--pfm-border-top);
+  box-shadow: var(--pfm-shadow);
+  color: var(--pfm-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 150ms ease-out;
+}
+
+.pf-mascot-status-pill.side-right {
+  right: auto;
+  left: calc(100% + 10px);
+}
+
+.pf-mascot-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-mascot-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--pfm-text-muted);
+}
+
+.pf-mascot-status-dot[data-mood="thinking"] {
+  background: var(--pfm-accent);
+  animation: pf-mascot-dot-pulse 1.4s ease-in-out infinite;
+}
+
+.pf-mascot-status-dot[data-mood="happy"] {
+  background: #30d158;
+}
+
+.pf-mascot-status-dot[data-mood="curious"],
+.pf-mascot-status-dot[data-mood="reading"] {
+  background: var(--pfm-accent);
+}
+
+@keyframes pf-mascot-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+/* === Minimized Quiet Edge Pill === */
+.pf-mascot-tucked-pill {
+  height: 34px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  background: var(--pfm-glass-bg);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--pfm-border);
+  border-top-color: var(--pfm-border-top);
+  border-left-color: var(--pfm-border-left);
+  box-shadow: var(--pfm-shadow);
+  color: var(--pfm-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 156px;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 120ms ease-out, background-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+.pf-mascot-tucked-pill:hover {
+  background: var(--pfm-glass-bg-hover);
+  box-shadow: var(--pfm-shadow-lifted);
+  transform: translateY(-1px);
+}
+
+.pf-mascot-tucked-pill:active {
+  transform: scale(0.96);
+  transition: transform 100ms ease-out;
+}
+
+.pf-mascot-tucked-pill:focus-visible {
+  outline: 2px solid var(--pfm-accent);
+  outline-offset: 2px;
+}
+
+.pf-mascot-tucked-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+
+.pf-mascot-tucked-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* === Anchored Apple Frosted Studio Customizer Popover === */
+.pf-mascot-popover {
+  position: absolute;
+  z-index: 45;
+  width: 276px;
+  max-width: calc(100vw - 24px);
+  padding: 13px 14px 12px;
+  border-radius: 18px;
+  background: var(--pfm-popover-bg);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--pfm-border);
+  border-top-color: var(--pfm-border-top);
+  border-left-color: var(--pfm-border-left);
+  box-shadow: var(--pfm-shadow-lifted);
+  color: var(--pfm-text);
+  pointer-events: auto;
+  animation: pf-mascot-popover-in 170ms ease-out both;
+}
+
+.pf-mascot-popover.place-above {
+  bottom: calc(100% + 12px);
+}
+
+.pf-mascot-popover.place-below {
+  top: calc(100% + 12px);
+}
+
+@keyframes pf-mascot-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.pf-mascot-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--pfm-divider);
+}
+
+.pf-mascot-pop-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.pf-mascot-pop-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--pfm-text);
+  text-wrap: balance;
+}
+
+.pf-mascot-pop-sub {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--pfm-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-wrap: pretty;
+}
+
+.pf-mascot-pop-section {
+  margin-bottom: 11px;
+}
+
+.pf-mascot-pop-section:last-of-type {
+  margin-bottom: 10px;
+}
+
+.pf-mascot-pop-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pfm-text-muted);
+  margin-bottom: 6px;
+}
+
+/* Palette Swatches */
+.pf-mascot-swatches {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pf-mascot-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 2px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--pfm-text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, transform 100ms ease-out;
+}
+
+.pf-mascot-swatch:hover {
+  background: var(--pfm-control-bg);
+  color: var(--pfm-text);
+}
+
+.pf-mascot-swatch:active {
+  transform: scale(0.95);
+}
+
+.pf-mascot-swatch.active {
+  background: var(--pfm-accent-tint);
+  border-color: var(--pfm-accent);
+  color: var(--pfm-text);
+  font-weight: 600;
+}
+
+.pf-mascot-swatch:focus-visible {
+  outline: 2px solid var(--pfm-accent);
+  outline-offset: 1px;
+}
+
+.pf-mascot-swatch-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+
+/* Segmented Mode Control */
+.pf-mascot-segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2.5px;
+  border-radius: 10px;
+  background: var(--pfm-control-bg);
+}
+
+.pf-mascot-segmented button {
+  border: none;
+  border-radius: 8px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--pfm-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
+}
+
+.pf-mascot-segmented button:hover {
+  color: var(--pfm-text);
+}
+
+.pf-mascot-segmented button:active {
+  transform: scale(0.97);
+}
+
+.pf-mascot-segmented button.active {
+  background: var(--pfm-control-active);
+  color: var(--pfm-text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.pf-mascot-segmented button:focus-visible {
+  outline: 2px solid var(--pfm-accent);
+  outline-offset: 1px;
+}
+
+/* Shape & Motion Chip Grids */
+.pf-mascot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pf-mascot-chip {
+  border: 1px solid var(--pfm-divider);
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: var(--pfm-control-bg);
+  color: var(--pfm-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, transform 100ms ease-out;
+}
+
+.pf-mascot-chip:hover {
+  background: var(--pfm-control-hover);
+  color: var(--pfm-text);
+}
+
+.pf-mascot-chip:active {
+  transform: scale(0.95);
+}
+
+.pf-mascot-chip.active {
+  background: var(--pfm-accent-tint);
+  border-color: var(--pfm-accent);
+  color: var(--pfm-accent);
+  font-weight: 600;
+}
+
+.pf-mascot-chip:focus-visible {
+  outline: 2px solid var(--pfm-accent);
+  outline-offset: 1px;
+}
+
+/* Popover Footer */
+.pf-mascot-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--pfm-divider);
+}
+
+.pf-mascot-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--pfm-divider);
+  background: var(--pfm-control-bg);
+  color: var(--pfm-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out, transform 100ms ease-out;
+}
+
+.pf-mascot-foot-btn:hover:not(:disabled) {
+  background: var(--pfm-control-hover);
+  color: var(--pfm-text);
+}
+
+.pf-mascot-foot-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.pf-mascot-foot-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pf-mascot-foot-btn:focus-visible {
+  outline: 2px solid var(--pfm-accent);
+  outline-offset: 1px;
+}
+
+/* === Accessibility & Feature-Support Fallbacks === */
+@supports not (backdrop-filter: blur(1px)) {
+  .pf-mascot-pod,
+  .pf-mascot-controls,
+  .pf-mascot-status-pill,
+  .pf-mascot-tucked-pill,
+  .pf-mascot-popover {
+    background: var(--pfm-glass-solid);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .pf-mascot-pod,
+  .pf-mascot-controls,
+  .pf-mascot-status-pill,
+  .pf-mascot-tucked-pill,
+  .pf-mascot-popover {
+    background: var(--pfm-glass-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: var(--pfm-border);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .pf-mascot-pod,
+  .pf-mascot-controls,
+  .pf-mascot-status-pill,
+  .pf-mascot-tucked-pill,
+  .pf-mascot-popover {
+    background: var(--pfm-glass-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-width: 1.5px;
+    border-color: var(--pfm-text-secondary);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-mascot-root,
+  .pf-mascot-pod,
+  .pf-mascot-controls-bridge,
+  .pf-mascot-mini-btn,
+  .pf-mascot-tucked-pill,
+  .pf-mascot-popover,
+  .pf-mascot-swatch,
+  .pf-mascot-segmented button,
+  .pf-mascot-chip,
+  .pf-mascot-foot-btn {
+    animation: none !important;
+    transition: opacity 150ms ease !important;
+  }
+
+  .pf-mascot-status-dot[data-mood="thinking"] {
+    animation: none;
+  }
+}

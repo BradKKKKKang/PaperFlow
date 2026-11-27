@@ -1,0 +1,241 @@
+storage:
+  data_dir: ./data
+  sqlite_path: ./data/paperflow.db
+  lancedb_dir: ./data/lancedb
+  archive_dir: ./data/archive
+llm:
+  # Multi-provider AI model defaults.
+  # Active provider is controlled by PAPERFLOW_LLM_PROVIDER in .env or runtime Settings UI:
+  # auto | codex_cli | claude_code | gemini_cli | agy_cli | openai_api | anthropic_api | gemini_api | openai_compatible | heuristic
+  # Antigravity CLI (agy_cli) / legacy defaults:
+  tier1_model: gemini-4-hydrogen
+  tier2_model: gemini-4-neon
+  deep_reasoning_model: gemini-4-carbon
+  agy_tier1_model: gemini-4-hydrogen
+  agy_tier2_model: gemini-4-neon
+  # Official OpenAI API (openai_api):
+  openai_tier1_model: gpt-4.1-mini
+  openai_tier2_model: gpt-4.1
+  openai_deep_model: o4-mini
+  # Official Anthropic API (anthropic_api):
+  anthropic_tier1_model: claude-haiku-4-5-20251001
+  anthropic_tier2_model: claude-sonnet-4-5-20250929
+  anthropic_deep_model: claude-opus-4-1-20250805
+  # Official Gemini API (gemini_api):
+  gemini_api_tier1_model: gemini-2.5-flash
+  gemini_api_tier2_model: gemini-2.5-pro
+  gemini_api_deep_model: gemini-2.5-pro
+  # Local subscription CLIs (leave empty to use each CLI's logged-in default model):
+  codex_model: ""
+  claude_code_model: ""
+  claude_code_deep_model: opus
+  gemini_cli_model: ""
+  # OpenAI-compatible local/custom endpoints (Ollama, vLLM, DeepSeek, OpenRouter):
+  compatible_model: ""
+  embedding_model: gemini-embedding-001
+  local_embedding_model: BAAI/bge-small-en-v1.5
+  auto_deep_read_score: 7.5
+  max_auto_deep_reads_per_run: 10
+diagram:
+  enabled: true
+  default_style: paper-figure
+  auto_generate_on_ingest: false
+  auto_generate_on_deep_read: false
+  skills_dir: ./skills/external/paper-craft-skills
+deep_read_queue:
+  enabled: true
+  concurrency: 1
+  auto_enqueue_new: false
+  min_score: 0.0
+  catch_up_on_start: false
+  catch_up_include_failed: false
+  catch_up_include_missing_diagrams: true
+  startup_delay_sec: 8.0
+  pacing_delay_sec: 12.0
+  max_per_hour: 36
+  max_retries: 3
+  retry_base_delay_sec: 60.0
+  retry_max_delay_sec: 1800.0
+  rate_limit_backoff_sec: 180.0
+  idle_poll_sec: 5.0
+  auto_diagram: true
+  persist_pause_state: true
+  skip_pacing_for_manual: true
+watchlist:
+  enabled: true
+  seed_path: ./WATCHLIST_SEED.yaml
+  evolve_cron: 0 9 * * 0
+  social_enabled: true
+  max_blog_sources_per_run: 35
+topic_discovery:
+  enabled: true
+  cron: 30 9 * * 1
+  max_proposals_per_run: 5
+  lookback_days: 14
+  min_hours_between_runs: 24
+  scan_live_arxiv: true
+  scan_live_hf: true
+semantic_filter:
+  enabled: true
+  filter_social: true
+  filter_blogs: true
+  filter_off_domain_papers: true
+  batch_size: 10
+  min_confidence_to_reject: 0.65
+schedule:
+  enabled: true
+  daily_cron: 0 8 * * *
+  timezone: Asia/Shanghai
+  catch_up_on_start: true
+profile:
+  research_interests: 'Robotics & Embodied AI, Real2Sim, Sim2Real, VLA (Vision-Language-Action),
+    WAM (World Action Models & Robot World Models), Agentic Manipulation, Robotics
+    Hand & Dexterous Manipulation, RSI (Robot Self-Improvement / Real-Sim-Interactive
+    / Recursive Self-Improvement), Physics Simulation & Robot RL, Egocentric & Human-to-Robot
+    Data, VLA Test-Time Steering & Runtime Adaptation, Robot-Use Agent Harness & Co-Evolution.
+
+    - [core] Robotics & Embodied AI (id=robotics_core): Generalist robot policies,
+    humanoid and mobile manipulation, loco-manipulation, whole-body control, and physical
+    AI foundation models. | Aliases: Embodied AI, Physical AI, Humanoid Robotics,
+    Robot Learning, Loco-Manipulation, Whole-Body Control
+
+    - [core] Real2Sim (id=real2sim): Real-to-simulation scene, object, articulation,
+    and physics reconstruction (3DGS, differentiable physics, system identification,
+    digital twins) for robotics. | Aliases: Real-to-Sim, Real2Sim2Real, 3DGS Robotics,
+    Differentiable Physics System ID, Digital Twin Robotics, Real2SimLab, Coding-Agent
+    Real2Sim, Generative Rendering Robot Data
+
+    - [core] Sim2Real (id=sim2real): Zero-shot and few-shot simulation-to-real policy
+    transfer, domain randomization, sim-real dynamics alignment, and residual real-world
+    policy adaptation. | Aliases: Sim-to-Real, Sim2Real Transfer, Zero-Shot Sim2Real,
+    Domain Randomization, Dynamics Alignment
+
+    - [core] VLA (Vision-Language-Action) (id=vla): Vision-Language-Action foundation
+    models, flow-matching & diffusion action chunking, and open-world generalist robot
+    policies (pi0/pi0.5, GR00T, Helix, OpenVLA, SmolVLA, LBM). | Aliases: Vision-Language-Action,
+    VLA, pi0, pi0.5, OpenVLA, GR00T, Large Behavior Model, LBM
+
+    - [core] WAM (World Action Models & Robot World Models) (id=wam): World Action
+    Models and predictive video/3D/4D embodied world models (Cosmos, Genie, Dreamer,
+    V-JEPA, 1X World Model, GAIA) coupled with action planning and policy evaluation.
+    | Aliases: World Action Model, WAM, Robot World Model, Embodied World Model, Video
+    World Model, NVIDIA Cosmos, Action-Conditioned Video Generation, NVIDIA Cosmos
+    3
+
+    - [core] Agentic Manipulation (id=agentic_manipulation): Long-horizon agentic
+    robotics combining VLM/LLM task planning, tool use, closed-loop failure recovery,
+    verification, and embodied reasoning for physical manipulation. | Aliases: Agentic
+    Robotics, Embodied Agent, Long-Horizon Manipulation, Embodied Reasoning, VLM Task
+    Planning, Closed-Loop Failure Recovery
+
+    - [core] Robotics Hand & Dexterous Manipulation (id=robotics_hand): Multi-finger
+    anthropomorphic & dexterous robot hands, visuotactile/tactile sensing, contact-rich
+    in-hand reorientation, bimanual coordination, and hand-object retargeting. | Aliases:
+    Robotics Hand, Dexterous Hand, Dexterous Manipulation, In-Hand Manipulation, Bimanual
+    Manipulation, Tactile Sensing, Anthropomorphic Hand, Force-Torque Control
+
+    - [core] RSI (Robot Self-Improvement / Real-Sim-Interactive / Recursive Self-Improvement)
+    (id=rsi): Autonomous robot self-improvement from real-world deployment experience,
+    physical self-play, autonomous data flywheels, online RL/DAgger refinement, real-sim-interactive
+    loops, and recursive self-improvement for embodied policies. | Aliases: Robot
+    Self-Improvement, Recursive Self-Improvement, Real-Sim-Interactive, Physical Self-Play,
+    Autonomous Data Flywheel, Online Policy Refinement, Learning from Experience
+
+    - [core] Physics Simulation & Robot RL (id=simulation_rl): GPU-accelerated physics
+    simulators (IsaacLab, MuJoCo/MJX/MJWarp, Genesis, Newton, Drake), contact-rich
+    simulation, and scalable online/offline reinforcement learning for robotics. |
+    Aliases: Physics Simulation, Robot RL, IsaacLab, MuJoCo, MJX, Genesis Simulator,
+    Newton Physics, Offline RL Robotics
+
+    - [core] Egocentric & Human-to-Robot Data (id=ego_data): Egocentric human video
+    datasets (Ego4D, Ego-Exo4D), UMI/handheld grippers, human-to-robot embodiment
+    retargeting, cross-embodiment transfer, and scalable manipulation data. | Aliases:
+    Egocentric Data, Ego Data, Human-to-Robot, UMI, Cross-Embodiment, Human Video
+    Pretraining, Teleoperation Scaling
+
+    - [emerging] VLA Test-Time Steering & Runtime Adaptation (id=vla_test_time_adaptation):
+    Test-time steering, inference-time guidance, and runtime adaptation for deployed
+    Vision-Language-Action (VLA) policies: guiding frozen VLA denoising with object-centric
+    3D SE(3) trajectory priors, multimodal visual-wrench memory for predictive test-time
+    adaptation under contact dynamics shifts, and runtime instruction revision benchmarks.
+    | Aliases: Steering Frozen VLAs, VLA Test-Time Adaptation, Runtime Task Adaptation
+    Manipulation, DTU-Bench, 3D Trajectory Prior VLA Guidance
+
+    - [emerging] Robot-Use Agent Harness & Co-Evolution (id=robot_agent_harness):
+    Harness engineering and policy co-evolution for robot-use agents: persistent Python/code-interpreter
+    execution loops, sparse 6-DoF keypose tool interfaces, experience-file/note-based
+    zero-weight-update self-improvement, and recursive harness-policy co-evolution
+    (P2H/H2P) augmenting VLA and WAM controllers. | Aliases: Robot-Use Agent Harness,
+    Harness-Policy Co-Evolution, X-Harness, Zero-Weight-Update Robot Self-Improvement,
+    Sparse Keypose LLM Agent'
+  anti_interests: '- 游戏 / GeForce / DLSS / 消费硬件促销: Video games, GeForce NOW, DLSS/RTX
+    gaming demos, game dev marketing, and Black Friday/holiday consumer hardware promotions.
+
+    - 商业公关 / 融资并购 / 人事与股票公告: Series A/B/C/D/E funding PR, acquisitions, CFO/executive
+    hires, office expansion, stock or legal notices, marketing sponsorships (e.g.,
+    F1, T-Mobile, hybrid car PR), and graduation/open-day announcements with no technical
+    substance.
+
+    - 网站导航页 / 目录页 / 空壳落地页: Scraped website navigation chrome or index pages (People,
+    Contact, Discover, Blog index, Category landing pages) without substantive technical
+    article content.
+
+    - 社交闲聊 / 祝贺水贴 / 股票币圈 / 无关热梗: Personal life updates, job-move congratulations,
+    conference wrap-ups without technical substance, wrestling/sports/religion/crypto/stock-chart
+    spam, and casual banter.
+
+    - 非具身垂直领域（纯医疗/金融/法务/企业客服/气候/天文）: Clinical wearables/hypertension/genomics/protein
+    design, pure finance/market forecasting, legal/sales/customer-support SaaS case
+    studies, database analytics, datacenter cooling, and climate/weather/astronomy/quantum
+    games with no transfer to robotics or embodied AI.
+
+    - 非具身软件/编程/GUI/办公 LLM 智能体: Purely digital, non-embodied LLM agent research and
+    benchmarks with no physical world, 3D embodiment, or robotics transfer: Text-to-SQL
+    RL, repository-level coding/software-engineering agents, GUI/desktop/web computer-use
+    agents, workplace/channel memory assistants, deep-research report agents, RTL/chip-design
+    agents, and agentic video-game generation.'
+sources:
+  arxiv:
+    enabled: true
+    categories:
+    - cs.RO
+    - cs.AI
+    - cs.CV
+    - cs.LG
+    max_results_per_category: 25
+    lookback_days: 3
+  huggingface:
+    enabled: true
+    daily_papers_url: https://huggingface.co/api/daily_papers
+    max_items: 40
+  blogs:
+    enabled: true
+    feeds:
+    - id: google_deepmind
+      name: Google DeepMind Blog
+      kind: rss
+      url: https://deepmind.google/blog/rss.xml
+      max_items: 10
+    - id: google_research
+      name: Google Research Blog
+      kind: rss
+      url: https://research.google/blog/rss/
+      max_items: 10
+    - id: nvidia_developer
+      name: NVIDIA Technical Blog
+      kind: rss
+      url: https://developer.nvidia.com/blog/feed/
+      max_items: 12
+    - id: nvidia_blog
+      name: NVIDIA Blog
+      kind: rss
+      url: https://blogs.nvidia.com/feed/
+      max_items: 8
+    - id: physical_intelligence
+      name: Physical Intelligence Blog
+      kind: web_index
+      url: https://www.physicalintelligence.company/blog
+      fallback_urls:
+      - https://www.pi.website/blog
+      link_pattern: /blog/
+      max_items: 8

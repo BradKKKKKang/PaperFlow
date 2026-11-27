@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PaperFlow 服务器设置</title>
+  <style>
+    :root {
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --border: rgba(0, 0, 0, 0.1);
+      --text: #1d1d1f;
+      --muted: #6e6e73;
+      --accent: #007aff;
+      --ok: #248a3d;
+      --err: #d70015;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1c1c1e;
+        --surface: #2c2c2e;
+        --border: rgba(255, 255, 255, 0.12);
+        --text: #f5f5f7;
+        --muted: #a1a1a6;
+        --accent: #0a84ff;
+        --ok: #30d158;
+        --err: #ff453a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 22px 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Noto Sans CJK SC", sans-serif;
+    }
+    h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    p { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus { border-color: var(--accent); }
+    .presets {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .chip {
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chip:hover { color: var(--text); border-color: var(--accent); }
+    .result {
+      min-height: 22px;
+      margin-top: 14px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .result.ok { color: var(--ok); }
+    .result.err { color: var(--err); }
+    .footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 22px;
+    }
+    button.btn {
+      padding: 8px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: transparent;
+    }
+  </style>
+</head>
+<body>
+  <h1>服务器地址设置</h1>
+  <p>支持本机或局域网 PaperFlow 后端服务（如 http://127.0.0.1:8765 或 http://&lt;LAN-IP&gt;:8765）</p>
+
+  <label for="urlInput">后端服务 URL</label>
+  <input id="urlInput" type="url" placeholder="http://127.0.0.1:8765" />
+
+  <div class="presets">
+    <button class="chip" type="button" data-url="http://127.0.0.1:8765">本机 (127.0.0.1)</button>
+    <button class="chip" type="button" data-url="http://localhost:8765">localhost (8765)</button>
+  </div>
+
+  <div class="result" id="result"></div>
+
+  <div class="footer">
+    <button class="btn" id="testBtn" type="button">测试连接</button>
+    <button class="btn" id="cancelBtn" type="button">取消</button>
+    <button class="btn primary" id="saveBtn" type="button">保存并应用</button>
+  </div>
+
+  <script>
+    const input = document.getElementById("urlInput");
+    const result = document.getElementById("result");
+
+    window.paperflowDesktop.getConfig().then((cfg) => {
+      input.value = cfg.serverUrl || "http://127.0.0.1:8765";
+    });
+
+    document.querySelectorAll(".chip").forEach((el) => {
+      el.addEventListener("click", () => {
+        input.value = el.getAttribute("data-url");
+        result.textContent = "";
+        result.className = "result";
+      });
+    });
+
+    document.getElementById("testBtn").addEventListener("click", async () => {
+      result.textContent = "正在检测...";
+      result.className = "result";
+      const res = await window.paperflowDesktop.testServer(input.value.trim());
+      if (res.ok) {
+        const count = res.totalItems != null ? `，已收录 ${res.totalItems} 篇` : "";
+        result.textContent = `连接正常 (${res.latencyMs}ms${count})`;
+        result.className = "result ok";
+      } else {
+        result.textContent = `连接失败：${res.error || "不可达"}`;
+        result.className = "result err";
+      }
+    });
+
+    document.getElementById("cancelBtn").addEventListener("click", () => {
+      window.paperflowDesktop.closeSettings();
+    });
+
+    document.getElementById("saveBtn").addEventListener("click", async () => {
+      try {
+        await window.paperflowDesktop.setServerUrl(input.value.trim());
+        window.paperflowDesktop.closeSettings();
+      } catch (err) {
+        result.textContent = `保存失败：${err.message || err}`;
+        result.className = "result err";
+      }
+    });
+  </script>
+</body>
+</html>

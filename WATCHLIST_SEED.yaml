@@ -1,0 +1,1160 @@
+# PaperFlow Self-Evolving Watchlist Seed (Verified 2025-2026)
+# Domains: Robotics (VLA, WAM, Agentic, Simulation, Real2Sim, Sim2Real, RL, Ego data,
+#          Dexterous/Bimanual/Humanoid Manipulation, World Models) + Frontier AI Research
+#
+# Access Compliance:
+#   Only official RSS/Atom feeds, clean public web index pages, official APIs
+#   (X API v2 Bearer Token), GitHub Atom feeds, and optional user self-hosted
+#   RSSHub routes are configured here.
+
+version: "1.0"
+updated_at: "2026-11-26"
+
+target_topics:
+  - "Robotics"
+  - "VLA"
+  - "WAM"
+  - "Agentic Manipulation"
+  - "Robotics Hand"
+  - "RSI"
+  - "Agentic"
+  - "Simulation"
+  - "Real2Sim"
+  - "Sim2Real"
+  - "RL"
+  - "Ego data"
+  - "Dexterous"
+  - "Humanoid"
+  - "World Models"
+  - "Frontier AI"
+
+evolution_policy:
+  schedule_cron: "0 9 * * 0"           # Weekly Sunday 09:00 Asia/Shanghai
+  high_score_threshold: 7.5            # Item relevance_score >= 7.5 counts as high-signal
+  promote_confidence_threshold: 0.78   # Minimum LLM confidence + passing health check
+  max_new_discoveries_per_run: 5       # Cap LLM-proposed frontier discoveries per weekly cycle
+  max_promotions_per_run: 5            # Cap auto-promotions to active per cycle
+  pause_failure_threshold: 3           # Consecutive fetch/health failures -> paused
+  prune_failure_threshold: 7           # Consecutive failures -> pruned (unless pinned)
+  min_items_for_signal_eval: 15        # Minimum items fetched before signal-rate pruning applies
+  low_signal_pause_threshold: 0.08     # signal_rate < 8% -> paused
+  low_signal_prune_threshold: 0.04     # signal_rate < 4% after 25+ items -> pruned
+  lookback_days: 60                    # Window for computing empirical signal_rate
+
+social_backends:
+  # Priority order for x_account / x_topic ingestion (configure secrets in .env):
+  #   1) x_api_v2  : Official X API v2 pay-per-use (X_BEARER_TOKEN), batched queries <= 512 chars
+  #   2) rsshub    : Optional self-hosted RSSHub (RSSHUB_BASE_URL, e.g., http://127.0.0.1:1200)
+  x_api_v2:
+    enabled_env: "X_BEARER_TOKEN"
+    max_post_reads_per_run: 120        # Budget guardrail (~$0.60 max/run at $0.005/post read)
+    exclude_retweets: true
+    exclude_replies: true
+  rsshub:
+    base_url_env: "RSSHUB_BASE_URL"    # Leave empty unless self-hosted RSSHub is running
+
+sources:
+  # ============================================================================
+  # A. FRONTIER LABS & AI/ROBOTICS BLOGS — VERIFIED NATIVE RSS / ATOM FEEDS
+  # ============================================================================
+  - id: "google_deepmind"
+    name: "Google DeepMind Blog"
+    kind: "rss"
+    url: "https://deepmind.google/blog/rss.xml"
+    topics: ["VLA", "World Models", "RL", "Agentic", "Frontier AI"]
+    trust_score: 0.96
+    max_items: 10
+    pinned: true
+    notes: "Gemini Robotics, RT-X/VLA lineage, Genie world models, MuJoCo/RL breakthroughs."
+
+  - id: "google_research"
+    name: "Google Research Blog"
+    kind: "rss"
+    url: "https://research.google/blog/rss/"
+    topics: ["VLA", "Simulation", "Agentic", "Frontier AI"]
+    trust_score: 0.90
+    max_items: 10
+    pinned: true
+    notes: "Broad Google Research releases including robotics, embodied reasoning, 3D vision."
+
+  - id: "nvidia_developer"
+    name: "NVIDIA Technical Blog"
+    kind: "rss"
+    url: "https://developer.nvidia.com/blog/feed/"
+    topics: ["Simulation", "Sim2Real", "Real2Sim", "WAM", "Humanoid", "VLA"]
+    trust_score: 0.94
+    max_items: 12
+    pinned: true
+    notes: "Isaac Lab, Isaac GR00T, Cosmos World Foundation Models, Newton physics, Sim2Real."
+
+  - id: "nvidia_blog"
+    name: "NVIDIA Blog"
+    kind: "rss"
+    url: "https://blogs.nvidia.com/feed/"
+    topics: ["Simulation", "Humanoid", "World Models", "Frontier AI"]
+    trust_score: 0.80
+    max_items: 8
+    pinned: false
+    notes: "Higher-level NVIDIA Physical AI announcements; keep non-pinned for signal tuning."
+
+  - id: "berkeley_bair"
+    name: "UC Berkeley BAIR Blog"
+    kind: "rss"
+    url: "https://bair.berkeley.edu/blog/feed.xml"
+    fallback_urls:
+      - "https://bair.berkeley.edu/blog/feed"
+    topics: ["VLA", "RL", "Dexterous", "Sim2Real", "World Models", "Frontier AI"]
+    trust_score: 0.96
+    max_items: 8
+    pinned: true
+    notes: "Core academic robotics & RL research (Levine, Abbeel, Goldberg, Malik labs)."
+
+  - id: "stanford_sail"
+    name: "Stanford AI Lab (SAIL) Blog"
+    kind: "rss"
+    url: "https://ai.stanford.edu/blog/feed.xml"
+    topics: ["VLA", "Dexterous", "Ego data", "Simulation", "Agentic", "Frontier AI"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: true
+    notes: "Stanford IRIS, REAL, SVL, and ILIAD lab technical writeups."
+
+  - id: "mit_robotics_news"
+    name: "MIT News — Robotics"
+    kind: "rss"
+    url: "https://news.mit.edu/rss/topic/robotics"
+    topics: ["Dexterous", "Sim2Real", "RL", "Humanoid", "Simulation"]
+    trust_score: 0.86
+    max_items: 10
+    pinned: false
+    notes: "MIT CSAIL & Improbable AI / Robot Locomotion Group research coverage."
+
+  - id: "cmu_ml_blog"
+    name: "CMU Machine Learning Blog"
+    kind: "rss"
+    url: "https://blog.ml.cmu.edu/feed/"
+    topics: ["RL", "Agentic", "World Models", "Frontier AI"]
+    trust_score: 0.85
+    max_items: 8
+    pinned: false
+    notes: "CMU MLD technical articles closely coupled with CMU Robotics Institute."
+
+  - id: "huggingface_blog"
+    name: "Hugging Face Blog (incl. LeRobot)"
+    kind: "rss"
+    url: "https://huggingface.co/blog/feed.xml"
+    topics: ["VLA", "Ego data", "RL", "Agentic", "Frontier AI"]
+    trust_score: 0.93
+    max_items: 12
+    pinned: true
+    notes: "LeRobot releases, open VLA models (SmolVLA, pi0 ports), open robotics datasets."
+
+  - id: "openai_news"
+    name: "OpenAI News & Research"
+    kind: "rss"
+    url: "https://openai.com/news/rss.xml"
+    fallback_urls:
+      - "https://openai.com/blog/rss.xml"
+    topics: ["Agentic", "World Models", "RL", "Frontier AI"]
+    trust_score: 0.92
+    max_items: 10
+    pinned: true
+    notes: "Frontier reasoning models, multimodal agents, RL scaling, Sora/world simulation."
+
+  - id: "lilian_weng_lillog"
+    name: "Lil'Log (Lilian Weng)"
+    kind: "rss"
+    url: "https://lilianweng.github.io/index.xml"
+    topics: ["Agentic", "RL", "World Models", "Frontier AI"]
+    trust_score: 0.95
+    max_items: 6
+    pinned: true
+    notes: "Deep technical surveys on agents, RL, diffusion/flow, and test-time compute."
+
+  - id: "ieee_spectrum_robotics"
+    name: "IEEE Spectrum Robotics"
+    kind: "rss"
+    url: "https://spectrum.ieee.org/rss/robotics/fulltext"
+    topics: ["Humanoid", "Dexterous", "Sim2Real", "VLA", "Simulation"]
+    trust_score: 0.84
+    max_items: 10
+    pinned: false
+    notes: "High-signal robotics engineering journalism & humanoid/manipulation interviews."
+
+  - id: "the_robot_report"
+    name: "The Robot Report"
+    kind: "rss"
+    url: "https://www.therobotreport.com/feed/"
+    topics: ["Humanoid", "Dexterous", "Simulation"]
+    trust_score: 0.72
+    max_items: 10
+    pinned: false
+    notes: "Industry robotics deployments & startup tracking (non-pinned for auto-pruning if noisy)."
+
+  - id: "robohub"
+    name: "Robohub"
+    kind: "rss"
+    url: "https://robohub.org/feed/"
+    topics: ["Dexterous", "Humanoid", "RL", "Simulation"]
+    trust_score: 0.76
+    max_items: 8
+    pinned: false
+    notes: "Academic & community robotics digests and researcher interviews."
+
+  # ============================================================================
+  # B. CURATED FRONTIER NEWSLETTERS — VERIFIED RSS / ATOM FEEDS
+  # ============================================================================
+  - id: "weekly_robotics"
+    name: "Weekly Robotics Newsletter"
+    kind: "newsletter"
+    url: "https://weeklyrobotics.com/atom.xml"
+    topics: ["Simulation", "Sim2Real", "Dexterous", "Humanoid", "VLA"]
+    trust_score: 0.88
+    max_items: 6
+    pinned: true
+    notes: "Weekly curated open-source robotics projects, papers, and hardware demos."
+
+  - id: "interconnects_ai"
+    name: "Interconnects (Nathan Lambert)"
+    kind: "newsletter"
+    url: "https://www.interconnects.ai/feed"
+    topics: ["RL", "Agentic", "Frontier AI"]
+    trust_score: 0.90
+    max_items: 6
+    pinned: false
+    notes: "Post-training, RLHF/RLVR, open-weight models, and frontier AI synthesis."
+
+  - id: "import_ai"
+    name: "Import AI (Jack Clark)"
+    kind: "newsletter"
+    url: "https://importai.substack.com/feed"
+    topics: ["Agentic", "World Models", "RL", "Frontier AI"]
+    trust_score: 0.86
+    max_items: 6
+    pinned: false
+    notes: "Weekly frontier AI/robotics research roundup & technical policy analysis."
+
+  - id: "ahead_of_ai"
+    name: "Ahead of AI (Sebastian Raschka)"
+    kind: "newsletter"
+    url: "https://magazine.sebastianraschka.com/feed"
+    topics: ["Agentic", "RL", "Frontier AI"]
+    trust_score: 0.88
+    max_items: 6
+    pinned: false
+    notes: "Deep technical breakdowns of LLM/VLM architectures, reasoning, and RL."
+
+  - id: "simon_willison"
+    name: "Simon Willison's Weblog"
+    kind: "newsletter"
+    url: "https://simonwillison.net/atom/everything/"
+    topics: ["Agentic", "Frontier AI"]
+    trust_score: 0.82
+    max_items: 10
+    pinned: false
+    notes: "Fast daily curation of agentic tooling, frontier model releases, and benchmarks."
+
+  # ============================================================================
+  # C. FRONTIER ROBOTICS & AI COMPANY / LAB BLOGS — CLEAN WEB_INDEX PAGES
+  #    (No native RSS exposed; parsed cleanly via HTTP GET + HTML link_pattern)
+  # ============================================================================
+  - id: "physical_intelligence"
+    name: "Physical Intelligence (pi) Blog"
+    kind: "web_index"
+    url: "https://www.physicalintelligence.company/blog"
+    fallback_urls:
+      - "https://www.pi.website/blog"
+    link_pattern: "/blog/"
+    topics: ["VLA", "Dexterous", "Ego data", "RL", "WAM"]
+    trust_score: 0.98
+    max_items: 8
+    pinned: true
+    notes: "pi0, pi0-FAST, pi0.5, VLA scaling, bimanual & mobile generalist robot policies."
+
+  - id: "figure_ai"
+    name: "Figure AI Newsroom"
+    kind: "web_index"
+    url: "https://www.figure.ai/news"
+    link_pattern: "/news/"
+    topics: ["VLA", "Humanoid", "Dexterous", "Sim2Real"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: true
+    notes: "Helix VLA, Figure humanoid manipulation, end-to-end visuomotor control."
+
+  - id: "skild_ai"
+    name: "Skild AI Blog"
+    kind: "web_index"
+    url: "https://www.skild.ai/blogs"
+    link_pattern: "/blogs/"
+    topics: ["VLA", "Humanoid", "Sim2Real", "RL", "Dexterous"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: true
+    notes: "General-purpose omni-bodied robot foundation models (Deepak Pathak / Abhinav Gupta)."
+
+  - id: "one_x_tech"
+    name: "1X Technologies Discover"
+    kind: "web_index"
+    url: "https://www.1x.tech/discover"
+    link_pattern: "/discover/"
+    topics: ["WAM", "World Models", "Humanoid", "VLA", "Ego data"]
+    trust_score: 0.93
+    max_items: 8
+    pinned: true
+    notes: "1X World Model, NEO humanoid, Redwood/end-to-end home manipulation."
+
+  - id: "boston_dynamics"
+    name: "Boston Dynamics Blog"
+    kind: "web_index"
+    url: "https://bostondynamics.com/blog/"
+    fallback_urls:
+      - "https://bostondynamics.com/resources/"
+    link_pattern: "/blog/"
+    topics: ["Humanoid", "RL", "Sim2Real", "Dexterous"]
+    trust_score: 0.88
+    max_items: 8
+    pinned: true
+    notes: "Electric Atlas, whole-body RL, LBM collaboration with TRI."
+
+  - id: "toyota_research_institute"
+    name: "Toyota Research Institute (TRI) News & Research"
+    kind: "web_index"
+    url: "https://www.tri.global/news"
+    fallback_urls:
+      - "https://medium.com/toyota-research"
+    link_pattern: "/news/"
+    topics: ["VLA", "Dexterous", "Simulation", "Real2Sim", "Ego data"]
+    trust_score: 0.93
+    max_items: 8
+    pinned: true
+    notes: "Large Behavior Models (LBMs), Diffusion Policy, Drake simulation, tactile dexterity."
+
+  - id: "wayve_insights"
+    name: "Wayve Insights"
+    kind: "web_index"
+    url: "https://wayve.ai/insights/"
+    link_pattern: "/insights/"
+    topics: ["World Models", "WAM", "VLA", "Simulation"]
+    trust_score: 0.89
+    max_items: 8
+    pinned: false
+    notes: "GAIA world models, LINGO VLA, embodied driving foundation models."
+
+  - id: "generalist_ai"
+    name: "Generalist AI Blog"
+    kind: "web_index"
+    url: "https://generalistai.com/blog"
+    link_pattern: "/blog/"
+    topics: ["VLA", "Dexterous", "Ego data", "WAM"]
+    trust_score: 0.91
+    max_items: 8
+    pinned: true
+    notes: "Physical foundation models for dexterous industrial & general manipulation."
+
+  - id: "world_labs"
+    name: "World Labs Blog"
+    kind: "web_index"
+    url: "https://www.worldlabs.ai/blog"
+    link_pattern: "/blog/"
+    topics: ["World Models", "Simulation", "Real2Sim", "WAM"]
+    trust_score: 0.93
+    max_items: 8
+    pinned: true
+    notes: "Large World Models (LWMs) and 3D/4D spatial intelligence (Fei-Fei Li)."
+
+  - id: "dyna_robotics"
+    name: "Dyna Robotics Blog"
+    kind: "web_index"
+    url: "https://www.dyna.co/blog"
+    fallback_urls:
+      - "https://www.dyna.co/research"
+    link_pattern: "/blog/"
+    topics: ["VLA", "Dexterous", "RL", "Ego data"]
+    trust_score: 0.88
+    max_items: 8
+    pinned: false
+    notes: "Commercial generalist robot foundation models & real-world RL."
+
+  - id: "sunday_robotics"
+    name: "Sunday Robotics Blog"
+    kind: "web_index"
+    url: "https://www.sunday.ai/"
+    link_pattern: "/blog"
+    topics: ["VLA", "Dexterous", "Ego data", "Humanoid"]
+    trust_score: 0.89
+    max_items: 6
+    pinned: false
+    notes: "Household manipulation & ego-data driven robot policies (Tony Zhao / Cheng Chi)."
+
+  - id: "agility_robotics"
+    name: "Agility Robotics Content"
+    kind: "web_index"
+    url: "https://www.agilityrobotics.com/content"
+    fallback_urls:
+      - "https://www.agilityrobotics.com/"
+    link_pattern: "/content/"
+    topics: ["Humanoid", "Sim2Real", "RL"]
+    trust_score: 0.80
+    max_items: 6
+    pinned: false
+    notes: "Digit humanoid locomotion, loco-manipulation, and industrial deployment."
+
+  - id: "sanctuary_ai"
+    name: "Sanctuary AI News"
+    kind: "web_index"
+    url: "https://www.sanctuary.ai/resources/news"
+    fallback_urls:
+      - "https://www.sanctuary.ai/"
+    link_pattern: "/news/"
+    topics: ["Dexterous", "Humanoid", "Ego data", "Simulation"]
+    trust_score: 0.82
+    max_items: 6
+    pinned: false
+    notes: "Carbon AI control, hydraulic dexterous hands, teleoperation data scaling."
+
+  - id: "covariant_insights"
+    name: "Covariant Insights"
+    kind: "web_index"
+    url: "https://covariant.ai/insights/"
+    link_pattern: "/insights/"
+    topics: ["VLA", "Dexterous", "RL"]
+    trust_score: 0.84
+    max_items: 6
+    pinned: false
+    notes: "RFM-1 Robotics Foundation Model & warehouse manipulation."
+
+  - id: "nvidia_gear_lab"
+    name: "NVIDIA GEAR Lab"
+    kind: "web_index"
+    url: "https://research.nvidia.com/labs/gear/"
+    link_pattern: "/labs/gear/"
+    topics: ["Humanoid", "VLA", "WAM", "Simulation", "Sim2Real", "RL"]
+    trust_score: 0.96
+    max_items: 8
+    pinned: true
+    notes: "GR00T, DreamMimic, Eureka, HOVER, Isaac Sim/Lab frontier embodied research."
+
+  - id: "stanford_iris_lab"
+    name: "Stanford IRIS Lab"
+    kind: "web_index"
+    url: "https://irislab.stanford.edu/"
+    link_pattern: "http"
+    topics: ["VLA", "Dexterous", "Ego data", "RL"]
+    trust_score: 0.92
+    max_items: 6
+    pinned: false
+    notes: "Chelsea Finn's lab: generalist robot learning, ALOHA, cross-embodiment."
+
+  - id: "eth_rsl"
+    name: "ETH Zurich Robotic Systems Lab (RSL)"
+    kind: "web_index"
+    url: "https://rsl.ethz.ch/"
+    link_pattern: "/news/"
+    topics: ["RL", "Sim2Real", "Simulation", "Humanoid"]
+    trust_score: 0.91
+    max_items: 8
+    pinned: false
+    notes: "Marco Hutter's lab: parkour/loco-manipulation RL, Orbit/Isaac Lab lineage."
+
+  - id: "cmu_ri_news"
+    name: "CMU Robotics Institute News"
+    kind: "web_index"
+    url: "https://www.ri.cmu.edu/news/"
+    link_pattern: "/news/"
+    topics: ["Dexterous", "Humanoid", "Sim2Real", "Ego data", "RL"]
+    trust_score: 0.88
+    max_items: 8
+    pinned: false
+    notes: "CMU Robotics Institute papers, demos, and lab announcements."
+
+  - id: "anthropic_research"
+    name: "Anthropic Research"
+    kind: "web_index"
+    url: "https://www.anthropic.com/research"
+    link_pattern: "/research/"
+    topics: ["Agentic", "RL", "Frontier AI"]
+    trust_score: 0.95
+    max_items: 8
+    pinned: true
+    notes: "Agentic alignment, tool use, interpretability, and reasoning scaling."
+
+  - id: "anthropic_engineering"
+    name: "Anthropic Engineering"
+    kind: "web_index"
+    url: "https://www.anthropic.com/engineering"
+    link_pattern: "/engineering/"
+    topics: ["Agentic", "Frontier AI"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: true
+    notes: "Production multi-agent architectures, MCP, evals, and harness engineering."
+
+  - id: "allenai_blog"
+    name: "Allen Institute for AI (Ai2) Blog"
+    kind: "web_index"
+    url: "https://allenai.org/blog"
+    link_pattern: "/blog/"
+    topics: ["VLA", "Simulation", "Agentic", "Frontier AI"]
+    trust_score: 0.89
+    max_items: 8
+    pinned: false
+    notes: "Molmo/MolmoAct, PRIOR embodied AI, OLMo open-science foundation models."
+
+  - id: "meta_ai_blog"
+    name: "Meta AI / FAIR Blog"
+    kind: "web_index"
+    url: "https://ai.meta.com/blog/"
+    link_pattern: "/blog/"
+    topics: ["World Models", "Ego data", "Dexterous", "Agentic", "Frontier AI"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: true
+    notes: "V-JEPA world models, Ego4D/Ego-Exo4D, Digit tactile sensing, FAIR robotics."
+
+  - id: "apptronik_news"
+    name: "Apptronik News"
+    kind: "web_index"
+    url: "https://apptronik.com/news"
+    link_pattern: "/news/"
+    topics: ["Humanoid", "Dexterous"]
+    trust_score: 0.78
+    max_items: 6
+    pinned: false
+    notes: "Apollo humanoid updates and Google DeepMind robotics collaboration."
+
+  - id: "dexterity_news"
+    name: "Dexterity AI News"
+    kind: "web_index"
+    url: "https://www.dexterity.ai/news"
+    link_pattern: "/news/"
+    topics: ["Dexterous", "Simulation", "Sim2Real"]
+    trust_score: 0.76
+    max_items: 6
+    pinned: false
+    notes: "Physical AI for force-controlled industrial manipulation."
+
+  - id: "unitree_support"
+    name: "Unitree Robotics SDK & Docs Updates"
+    kind: "web_index"
+    url: "https://support.unitree.com/"
+    link_pattern: "/home/"
+    topics: ["Humanoid", "Sim2Real", "RL"]
+    trust_score: 0.78
+    max_items: 6
+    pinned: false
+    notes: "Unitree G1/H1/Go2 SDK updates and embodied AI developer docs."
+
+  # ============================================================================
+  # D. OPEN-SOURCE ROBOTICS / VLA / SIM / WORLD-MODEL GITHUB RELEASE ATOM FEEDS
+  #    (100% official, zero-auth, zero-rate-limit-friction Atom XML)
+  # ============================================================================
+  - id: "gh_openpi"
+    name: "GitHub: Physical-Intelligence/openpi"
+    kind: "github_org"
+    url: "https://github.com/Physical-Intelligence/openpi/releases.atom"
+    fallback_urls:
+      - "https://github.com/Physical-Intelligence/openpi/commits/main.atom"
+    handle: "Physical-Intelligence/openpi"
+    topics: ["VLA", "Dexterous", "RL"]
+    trust_score: 0.96
+    max_items: 6
+    pinned: true
+    notes: "Official open-source pi0 / pi0-FAST / pi0.5 VLA weights & training code."
+
+  - id: "gh_isaac_groot"
+    name: "GitHub: NVIDIA/Isaac-GR00T"
+    kind: "github_org"
+    url: "https://github.com/NVIDIA/Isaac-GR00T/releases.atom"
+    fallback_urls:
+      - "https://github.com/NVIDIA/Isaac-GR00T/commits/main.atom"
+    handle: "NVIDIA/Isaac-GR00T"
+    topics: ["VLA", "Humanoid", "Simulation", "Sim2Real"]
+    trust_score: 0.95
+    max_items: 6
+    pinned: true
+    notes: "NVIDIA Isaac GR00T humanoid foundation model releases."
+
+  - id: "gh_nvidia_cosmos"
+    name: "GitHub: NVIDIA/cosmos"
+    kind: "github_org"
+    url: "https://github.com/NVIDIA/cosmos/releases.atom"
+    fallback_urls:
+      - "https://github.com/NVIDIA/cosmos/commits/main.atom"
+    handle: "NVIDIA/cosmos"
+    topics: ["WAM", "World Models", "Simulation", "Sim2Real", "Real2Sim"]
+    trust_score: 0.95
+    max_items: 6
+    pinned: true
+    notes: "NVIDIA Cosmos World Foundation Models (Predict / Transfer / Reason / Policy)."
+
+  - id: "gh_lerobot"
+    name: "GitHub: huggingface/lerobot"
+    kind: "github_org"
+    url: "https://github.com/huggingface/lerobot/releases.atom"
+    handle: "huggingface/lerobot"
+    topics: ["VLA", "Ego data", "RL", "Dexterous"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: true
+    notes: "LeRobot datasets, hardware drivers, ACT/Diffusion/VLA policies."
+
+  - id: "gh_isaac_lab"
+    name: "GitHub: isaac-sim/IsaacLab"
+    kind: "github_org"
+    url: "https://github.com/isaac-sim/IsaacLab/releases.atom"
+    handle: "isaac-sim/IsaacLab"
+    topics: ["Simulation", "Sim2Real", "Real2Sim", "RL", "Humanoid"]
+    trust_score: 0.95
+    max_items: 8
+    pinned: true
+    notes: "NVIDIA Isaac Lab GPU-parallel robot learning & RL simulation framework."
+
+  - id: "gh_genesis"
+    name: "GitHub: Genesis-Embodied-AI/Genesis"
+    kind: "github_org"
+    url: "https://github.com/Genesis-Embodied-AI/Genesis/releases.atom"
+    handle: "Genesis-Embodied-AI/Genesis"
+    topics: ["Simulation", "Real2Sim", "Sim2Real", "World Models", "RL"]
+    trust_score: 0.92
+    max_items: 6
+    pinned: true
+    notes: "Genesis universal multi-physics robotics simulator & generative data engine."
+
+  - id: "gh_mujoco"
+    name: "GitHub: google-deepmind/mujoco"
+    kind: "github_org"
+    url: "https://github.com/google-deepmind/mujoco/releases.atom"
+    handle: "google-deepmind/mujoco"
+    topics: ["Simulation", "Sim2Real", "RL", "Dexterous"]
+    trust_score: 0.93
+    max_items: 6
+    pinned: true
+    notes: "MuJoCo physics engine & MJX / MJWarp updates."
+
+  - id: "gh_mujoco_playground"
+    name: "GitHub: google-deepmind/mujoco_playground"
+    kind: "github_org"
+    url: "https://github.com/google-deepmind/mujoco_playground/releases.atom"
+    fallback_urls:
+      - "https://github.com/google-deepmind/mujoco_playground/commits/main.atom"
+    handle: "google-deepmind/mujoco_playground"
+    topics: ["Simulation", "Sim2Real", "RL", "Humanoid", "Dexterous"]
+    trust_score: 0.92
+    max_items: 6
+    pinned: false
+    notes: "GPU-accelerated MuJoCo RL environments for zero-shot Sim2Real."
+
+  - id: "gh_openvla"
+    name: "GitHub: openvla/openvla"
+    kind: "github_org"
+    url: "https://github.com/openvla/openvla/releases.atom"
+    fallback_urls:
+      - "https://github.com/openvla/openvla/commits/main.atom"
+    handle: "openvla/openvla"
+    topics: ["VLA", "Dexterous", "Ego data"]
+    trust_score: 0.88
+    max_items: 6
+    pinned: false
+    notes: "OpenVLA open-source vision-language-action model & fine-tuning stack."
+
+  # ============================================================================
+  # E. X (TWITTER) ACCOUNTS — OFFICIAL ROBOTICS / AI LABS & FRONTIER RESEARCHERS
+  #    Ingested via pluggable XSocialAdapter (Official X API v2 Bearer Token or
+  #    user self-hosted RSSHub). Never scrapes or bypasses anti-bot gates.
+  # ============================================================================
+  # --- Frontier Robotics & AI Lab Accounts ---
+  - id: "x_physical_int"
+    name: "X: Physical Intelligence (@physical_int)"
+    kind: "x_account"
+    url: "https://x.com/physical_int"
+    handle: "physical_int"
+    topics: ["VLA", "Dexterous", "RL", "WAM"]
+    trust_score: 0.98
+    max_items: 8
+    pinned: true
+
+  - id: "x_figure_robot"
+    name: "X: Figure AI (@Figure_robot)"
+    kind: "x_account"
+    url: "https://x.com/Figure_robot"
+    handle: "Figure_robot"
+    topics: ["VLA", "Humanoid", "Dexterous"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: true
+
+  - id: "x_skild_ai"
+    name: "X: Skild AI (@SkildAI)"
+    kind: "x_account"
+    url: "https://x.com/SkildAI"
+    handle: "SkildAI"
+    topics: ["VLA", "Humanoid", "Sim2Real", "RL"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: true
+
+  - id: "x_1x_tech"
+    name: "X: 1X Technologies (@1x_tech)"
+    kind: "x_account"
+    url: "https://x.com/1x_tech"
+    handle: "1x_tech"
+    topics: ["WAM", "World Models", "Humanoid", "Ego data"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: true
+
+  - id: "x_nvidia_robotics"
+    name: "X: NVIDIA Robotics (@NVIDIARobotics)"
+    kind: "x_account"
+    url: "https://x.com/NVIDIARobotics"
+    handle: "NVIDIARobotics"
+    topics: ["Simulation", "Sim2Real", "VLA", "WAM", "Humanoid"]
+    trust_score: 0.94
+    max_items: 10
+    pinned: true
+
+  - id: "x_google_deepmind"
+    name: "X: Google DeepMind (@GoogleDeepMind)"
+    kind: "x_account"
+    url: "https://x.com/GoogleDeepMind"
+    handle: "GoogleDeepMind"
+    topics: ["VLA", "World Models", "RL", "Agentic", "Frontier AI"]
+    trust_score: 0.95
+    max_items: 10
+    pinned: true
+
+  - id: "x_tri_robotics"
+    name: "X: Toyota Research Institute (@TRI_robotics)"
+    kind: "x_account"
+    url: "https://x.com/TRI_robotics"
+    handle: "TRI_robotics"
+    topics: ["VLA", "Dexterous", "Simulation", "Real2Sim"]
+    trust_score: 0.91
+    max_items: 8
+    pinned: false
+
+  - id: "x_boston_dynamics"
+    name: "X: Boston Dynamics (@BostonDynamics)"
+    kind: "x_account"
+    url: "https://x.com/BostonDynamics"
+    handle: "BostonDynamics"
+    topics: ["Humanoid", "RL", "Sim2Real"]
+    trust_score: 0.87
+    max_items: 6
+    pinned: false
+
+  - id: "x_world_labs"
+    name: "X: World Labs (@WorldLabsAI)"
+    kind: "x_account"
+    url: "https://x.com/WorldLabsAI"
+    handle: "WorldLabsAI"
+    topics: ["World Models", "Simulation", "Real2Sim", "WAM"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: true
+
+  - id: "x_generalist_ai"
+    name: "X: Generalist AI (@GeneralistAI)"
+    kind: "x_account"
+    url: "https://x.com/GeneralistAI"
+    handle: "GeneralistAI"
+    topics: ["VLA", "Dexterous", "Ego data"]
+    trust_score: 0.90
+    max_items: 8
+    pinned: false
+
+  - id: "x_wayve_ai"
+    name: "X: Wayve (@Wayve_AI)"
+    kind: "x_account"
+    url: "https://x.com/Wayve_AI"
+    handle: "Wayve_AI"
+    topics: ["World Models", "WAM", "VLA"]
+    trust_score: 0.86
+    max_items: 6
+    pinned: false
+
+  - id: "x_nvidia_omniverse"
+    name: "X: NVIDIA Omniverse (@nvidiaomniverse)"
+    kind: "x_account"
+    url: "https://x.com/nvidiaomniverse"
+    handle: "nvidiaomniverse"
+    topics: ["Simulation", "Real2Sim", "Sim2Real", "World Models"]
+    trust_score: 0.85
+    max_items: 6
+    pinned: false
+
+  # --- Frontier Robotics & AI Researcher Accounts ---
+  - id: "x_drjimfan"
+    name: "X: Jim Fan (@DrJimFan)"
+    kind: "x_account"
+    url: "https://x.com/DrJimFan"
+    handle: "DrJimFan"
+    topics: ["Humanoid", "VLA", "WAM", "Simulation", "Sim2Real", "RL"]
+    trust_score: 0.97
+    max_items: 10
+    pinned: true
+    notes: "NVIDIA GEAR Lab lead; high-density threads on GR00T, Cosmos, VLAs, physical AI."
+
+  - id: "x_chelseabfinn"
+    name: "X: Chelsea Finn (@chelseabfinn)"
+    kind: "x_account"
+    url: "https://x.com/chelseabfinn"
+    handle: "chelseabfinn"
+    topics: ["VLA", "Dexterous", "Ego data", "RL"]
+    trust_score: 0.97
+    max_items: 8
+    pinned: true
+    notes: "Stanford IRIS & Physical Intelligence co-founder."
+
+  - id: "x_svlevine"
+    name: "X: Sergey Levine (@svlevine)"
+    kind: "x_account"
+    url: "https://x.com/svlevine"
+    handle: "svlevine"
+    topics: ["VLA", "RL", "WAM", "Dexterous"]
+    trust_score: 0.97
+    max_items: 8
+    pinned: true
+    notes: "UC Berkeley RAIL & Physical Intelligence co-founder."
+
+  - id: "x_karol_hausman"
+    name: "X: Karol Hausman (@karol_hausman)"
+    kind: "x_account"
+    url: "https://x.com/karol_hausman"
+    handle: "karol_hausman"
+    topics: ["VLA", "Dexterous", "WAM", "RL"]
+    trust_score: 0.96
+    max_items: 8
+    pinned: true
+    notes: "Physical Intelligence CEO & co-founder."
+
+  - id: "x_pabbeel"
+    name: "X: Pieter Abbeel (@pabbeel)"
+    kind: "x_account"
+    url: "https://x.com/pabbeel"
+    handle: "pabbeel"
+    topics: ["RL", "Dexterous", "VLA", "Simulation"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: true
+    notes: "UC Berkeley BAIR & Covariant co-founder."
+
+  - id: "x_lerrelpinto"
+    name: "X: Lerrel Pinto (@lerrelpinto)"
+    kind: "x_account"
+    url: "https://x.com/lerrelpinto"
+    handle: "lerrelpinto"
+    topics: ["Dexterous", "Ego data", "VLA", "RL"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: true
+    notes: "NYU GRAIL & Meta; open-source manipulation, ego data, tactile learning."
+
+  - id: "x_yukez"
+    name: "X: Yuke Zhu (@yukez)"
+    kind: "x_account"
+    url: "https://x.com/yukez"
+    handle: "yukez"
+    topics: ["Simulation", "Real2Sim", "Sim2Real", "VLA", "Humanoid"]
+    trust_score: 0.95
+    max_items: 8
+    pinned: true
+    notes: "UT Austin & NVIDIA GEAR; MimicGen, GR00T, dexterous loco-manipulation."
+
+  - id: "x_tonyzzhao"
+    name: "X: Tony Zhao (@tonyzzhao)"
+    kind: "x_account"
+    url: "https://x.com/tonyzzhao"
+    handle: "tonyzzhao"
+    topics: ["Dexterous", "Ego data", "VLA"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: false
+    notes: "Sunday Robotics / ALOHA / ACT creator."
+
+  - id: "x_zipengfu"
+    name: "X: Zipeng Fu (@ZipengFu)"
+    kind: "x_account"
+    url: "https://x.com/ZipengFu"
+    handle: "ZipengFu"
+    topics: ["Humanoid", "Dexterous", "Sim2Real", "RL", "VLA"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: false
+    notes: "HumanPlus, Mobile ALOHA, whole-body humanoid teleop & RL."
+
+  # PAUSED: @deepakpathak6 is NOT Prof. Deepak Pathak (CMU/Skild AI) — it is an unrelated
+  # personal account posting WWE wrestling / sports content. Kept paused & unpinned to prevent noise.
+  - id: "x_deepakpathak6"
+    name: "X: @deepakpathak6 (Paused - wrong handle)"
+    kind: "x_account"
+    url: "https://x.com/deepakpathak6"
+    handle: "deepakpathak6"
+    topics: ["Sim2Real", "Humanoid", "RL", "VLA"]
+    trust_score: 0.20
+    max_items: 8
+    status: "paused"
+    pinned: false
+    notes: "Paused: @deepakpathak6 is an unrelated personal account (WWE wrestling), NOT Prof. Deepak Pathak."
+
+  - id: "x_gupta_abhinav"
+    name: "X: Abhinav Gupta (@gupta_abhinav_)"
+    kind: "x_account"
+    url: "https://x.com/gupta_abhinav_"
+    handle: "gupta_abhinav_"
+    topics: ["VLA", "Ego data", "Dexterous", "Sim2Real"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: false
+    notes: "CMU & Skild AI co-founder."
+
+  - id: "x_russtedrake"
+    name: "X: Russ Tedrake (@RussTedrake)"
+    kind: "x_account"
+    url: "https://x.com/RussTedrake"
+    handle: "RussTedrake"
+    topics: ["Dexterous", "Simulation", "VLA", "RL"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: true
+    notes: "MIT & TRI VP of Robotics; Large Behavior Models, Drake, contact-rich manipulation."
+
+  - id: "x_drfeifei"
+    name: "X: Fei-Fei Li (@drfeifei)"
+    kind: "x_account"
+    url: "https://x.com/drfeifei"
+    handle: "drfeifei"
+    topics: ["World Models", "Simulation", "Real2Sim", "WAM"]
+    trust_score: 0.93
+    max_items: 6
+    pinned: false
+    notes: "World Labs & Stanford SVL; spatial intelligence and 3D world models."
+
+  - id: "x_pulkitagrawal"
+    name: "X: Pulkit Agrawal (@pulkitagrawal_)"
+    kind: "x_account"
+    url: "https://x.com/pulkitagrawal_"
+    handle: "pulkitagrawal_"
+    topics: ["Sim2Real", "Dexterous", "RL", "Humanoid"]
+    trust_score: 0.93
+    max_items: 8
+    pinned: false
+    notes: "MIT Improbable AI Lab; dexterous manipulation and rapid Sim2Real."
+
+  - id: "x_dieterfoxai"
+    name: "X: Dieter Fox (@DieterFoxAI)"
+    kind: "x_account"
+    url: "https://x.com/DieterFoxAI"
+    handle: "DieterFoxAI"
+    topics: ["Simulation", "Real2Sim", "Sim2Real", "Dexterous", "VLA"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: false
+    notes: "UW & Ai2; robotics perception, Real2Sim, foundation models for manipulation."
+
+  - id: "x_ancadianadragan"
+    name: "X: Anca Dragan (@ancadianadragan)"
+    kind: "x_account"
+    url: "https://x.com/ancadianadragan"
+    handle: "ancadianadragan"
+    topics: ["VLA", "Agentic", "RL", "Dexterous"]
+    trust_score: 0.92
+    max_items: 6
+    pinned: false
+    notes: "Google DeepMind Robotics & UC Berkeley."
+
+  - id: "x_marcohutter"
+    name: "X: Marco Hutter (@MarcoHutter_)"
+    kind: "x_account"
+    url: "https://x.com/MarcoHutter_"
+    handle: "MarcoHutter_"
+    topics: ["RL", "Sim2Real", "Simulation", "Humanoid"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: false
+    notes: "ETH Zurich RSL; legged locomotion, loco-manipulation, GPU RL."
+
+  - id: "x_remicadene"
+    name: "X: Remi Cadene (@remicadene)"
+    kind: "x_account"
+    url: "https://x.com/remicadene"
+    handle: "remicadene"
+    topics: ["VLA", "Ego data", "Dexterous", "RL"]
+    trust_score: 0.94
+    max_items: 10
+    pinned: true
+    notes: "Hugging Face LeRobot lead; open robotics datasets, policies, low-cost arms."
+
+  - id: "x_danijarh"
+    name: "X: Danijar Hafner (@danijarh)"
+    kind: "x_account"
+    url: "https://x.com/danijarh"
+    handle: "danijarh"
+    topics: ["World Models", "WAM", "RL"]
+    trust_score: 0.95
+    max_items: 8
+    pinned: true
+    notes: "DreamerV3/V4 world models and reinforcement learning."
+
+  - id: "x_xiaolonw"
+    name: "X: Xiaolong Wang (@xiaolonw)"
+    kind: "x_account"
+    url: "https://x.com/xiaolonw"
+    handle: "xiaolonw"
+    topics: ["Humanoid", "Dexterous", "Sim2Real", "Ego data", "RL"]
+    trust_score: 0.93
+    max_items: 8
+    pinned: false
+    notes: "UCSD; H2O, OmniH2O, dexterous hand retargeting, humanoid Sim2Real."
+
+  - id: "x_guanyashi"
+    name: "X: Guanya Shi (@GuanyaShi)"
+    kind: "x_account"
+    url: "https://x.com/GuanyaShi"
+    handle: "GuanyaShi"
+    topics: ["Humanoid", "RL", "Sim2Real", "Real2Sim"]
+    trust_score: 0.93
+    max_items: 8
+    pinned: false
+    notes: "CMU LeCAR Lab; ASAP (Aligning Simulation and Real Physics), whole-body humanoid RL."
+
+  - id: "x_ckarenliu"
+    name: "X: C. Karen Liu (@ckarenliu)"
+    kind: "x_account"
+    url: "https://x.com/ckarenliu"
+    handle: "ckarenliu"
+    topics: ["Simulation", "Humanoid", "Dexterous", "RL"]
+    trust_score: 0.91
+    max_items: 6
+    pinned: false
+    notes: "Stanford Movement Lab; physics-based control and contact-rich manipulation."
+
+  - id: "x_dorsasadigh"
+    name: "X: Dorsa Sadigh (@dorsasadigh)"
+    kind: "x_account"
+    url: "https://x.com/dorsasadigh"
+    handle: "dorsasadigh"
+    topics: ["VLA", "Ego data", "Dexterous", "Agentic"]
+    trust_score: 0.92
+    max_items: 6
+    pinned: false
+    notes: "Stanford ILIAD Lab; interactive robot learning and language-conditioned manipulation."
+
+  - id: "x_jeannettebohg"
+    name: "X: Jeannette Bohg (@jeannettebohg)"
+    kind: "x_account"
+    url: "https://x.com/jeannettebohg"
+    handle: "jeannettebohg"
+    topics: ["Dexterous", "Simulation", "Real2Sim", "VLA"]
+    trust_score: 0.91
+    max_items: 6
+    pinned: false
+    notes: "Stanford IPRL; tactile perception, deformable manipulation, Real2Sim."
+
+  - id: "x_animeshg"
+    name: "X: Animesh Garg (@animeshg)"
+    kind: "x_account"
+    url: "https://x.com/animeshg"
+    handle: "animeshg"
+    topics: ["Dexterous", "Simulation", "Sim2Real", "VLA"]
+    trust_score: 0.89
+    max_items: 6
+    pinned: false
+    notes: "Georgia Tech & NVIDIA; dexterous manipulation and generalizable robot autonomy."
+
+  - id: "x_dannydriess"
+    name: "X: Danny Driess (@DannyDriess)"
+    kind: "x_account"
+    url: "https://x.com/DannyDriess"
+    handle: "DannyDriess"
+    topics: ["VLA", "WAM", "Agentic", "Dexterous"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: false
+    notes: "Physical Intelligence / PaLM-E / pi0 VLA architecture lead."
+
+  - id: "x_xiao_ted"
+    name: "X: Ted Xiao (@xiao_ted)"
+    kind: "x_account"
+    url: "https://x.com/xiao_ted"
+    handle: "xiao_ted"
+    topics: ["VLA", "Agentic", "Dexterous"]
+    trust_score: 0.92
+    max_items: 8
+    pinned: false
+    notes: "Google DeepMind Robotics; Gemini Robotics / RT-2 / embodied reasoning."
+
+  - id: "x_karpathy"
+    name: "X: Andrej Karpathy (@karpathy)"
+    kind: "x_account"
+    url: "https://x.com/karpathy"
+    handle: "karpathy"
+    topics: ["Agentic", "RL", "Frontier AI"]
+    trust_score: 0.94
+    max_items: 8
+    pinned: true
+    notes: "High-signal frontier AI, RL, and agentic systems commentary."
+
+  # ============================================================================
+  # F. X (TWITTER) TOPIC QUERIES — FOCUSED FRONTIER ROBOTICS RADAR
+  # ============================================================================
+  - id: "x_topic_vla"
+    name: "X Topic: Frontier VLA & Generalist Policies"
+    kind: "x_topic"
+    url: "https://x.com/search?q=vision-language-action+VLA+robot"
+    handle: '("vision-language-action" OR "OpenVLA" OR "pi0" OR "GR00T" OR "VLA model") (robot OR manipulation OR humanoid OR bimanual) -stock -stocks -crypto -CES -is:retweet lang:en'
+    topics: ["Robotics", "VLA", "Dexterous", "Humanoid"]
+    trust_score: 0.88
+    max_items: 12
+    pinned: true
+
+  - id: "x_topic_wam_world_models"
+    name: "X Topic: World Action Models (WAM) & Embodied World Models"
+    kind: "x_topic"
+    url: "https://x.com/search?q=world+action+model+robotics"
+    handle: '("world action model" OR "WAM" OR "robot world model" OR "NVIDIA Cosmos" OR "video world model") (robot OR embodied OR policy OR manipulation) -stock -crypto -is:retweet lang:en'
+    topics: ["Robotics", "WAM", "World Models", "Simulation"]
+    trust_score: 0.90
+    max_items: 12
+    pinned: true
+
+  - id: "x_topic_sim_real2sim"
+    name: "X Topic: Robotics Simulation, Real2Sim & Sim2Real"
+    kind: "x_topic"
+    url: "https://x.com/search?q=Real2Sim+Sim2Real+IsaacLab+MuJoCo"
+    handle: '("Real2Sim" OR "Sim2Real" OR "Real2Sim2Real" OR "Isaac Lab" OR "MuJoCo" OR "Genesis physics" OR "Genesis simulation" OR "Gaussian Splatting") (robot OR humanoid OR dexterous) -is:retweet lang:en'
+    topics: ["Robotics", "Simulation", "Real2Sim", "Sim2Real", "RL"]
+    trust_score: 0.88
+    max_items: 12
+    pinned: true
+
+  - id: "x_topic_ego_dexterous"
+    name: "X Topic: Ego Data, UMI & Robotics Hand / Dexterous Manipulation"
+    kind: "x_topic"
+    url: "https://x.com/search?q=egocentric+robot+dexterous+hand+manipulation"
+    handle: '("egocentric" OR "human-to-robot" OR "UMI" OR "robotics hand" OR "dexterous hand" OR "dexterous manipulation" OR "in-hand manipulation" OR "bimanual") (robot OR tactile OR policy OR dataset) -is:retweet lang:en'
+    topics: ["Robotics", "Robotics Hand", "Ego data", "Dexterous", "VLA"]
+    trust_score: 0.89
+    max_items: 10
+    pinned: true
+
+  - id: "x_topic_agentic_rsi"
+    name: "X Topic: Agentic Manipulation, RSI & Robot Self-Improvement"
+    kind: "x_topic"
+    url: "https://x.com/search?q=agentic+manipulation+robot+self-improvement"
+    handle: '("agentic manipulation" OR "agentic robotics" OR "robot self-improvement" OR "physical self-play" OR "self-improving robot" OR "Real2Sim2Real") (robot OR embodied OR policy OR manipulation) -stock -crypto -is:retweet lang:en'
+    topics: ["Robotics", "Agentic Manipulation", "RSI", "RL", "VLA"]
+    trust_score: 0.89
+    max_items: 10
+    pinned: true
+
+  - id: "x_topic_agentic_rl"
+    name: "X Topic: Agentic Robotics & Embodied RL"
+    kind: "x_topic"
+    url: "https://x.com/search?q=agentic+reinforcement+learning+robotics"
+    handle: '("offline RL" OR "reinforcement learning" OR "flow matching" OR "embodied reasoning") (humanoid OR manipulation OR "VLA" OR "embodied AI") -stock -crypto -is:retweet lang:en'
+    topics: ["Robotics", "Agentic Manipulation", "RL", "VLA"]
+    trust_score: 0.84
+    max_items: 10
+    pinned: false
