@@ -46,12 +46,15 @@ class Tier1Evaluation(BaseModel):
     recommendation: Recommendation = "skim"
     tldr_zh: str = ""
     why_it_matters: str = ""
+    one_line_rationale: str = ""
     tags: list[str] = Field(default_factory=list)
     tier: str = ""
     auto_deep_read: bool = False
     sub_scores: dict = Field(default_factory=dict)
     red_flags: list[dict] = Field(default_factory=list)
     evidence_audit: dict = Field(default_factory=dict)
+    cap_applied: dict = Field(default_factory=dict)
+    input_completeness: str = ""
     confidence: float = 0.7
 
 

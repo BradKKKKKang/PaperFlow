@@ -1391,9 +1391,11 @@ export default function App() {
             const isUnread = item.read_status === "unread";
             const isProcessing = queue?.active_item?.item_id === item.id;
             const isQueued = !isProcessing && queue?.queued_ids.includes(item.id);
-            const cardSummary = isPlaceholderTldr(item)
-              ? item.abstract || item.tldr_zh.replace(/^\[待配置[^\]]+\]\s*/, "")
-              : item.tldr_zh;
+            const cardSummary = (
+              isPlaceholderTldr(item)
+                ? item.abstract || item.tldr_zh.replace(/^\[待配置[^\]]+\]\s*/, "")
+                : item.tldr_zh
+            ).replace(/\s*\n+\s*/g, " ");
             const cardDate = formatCardDate(item.published_at);
             return (
               <article
@@ -1627,7 +1629,7 @@ export default function App() {
                           className="pf-callout-action-btn"
                           onClick={() => void handleRescoreSingle(selected.id)}
                           disabled={Boolean(rescoringItemId)}
-                          title={`调用 ${aiDisplayName} 按 paper-scoring 标准生成完整中文速览与 6 维评分`}
+                          title={`调用 ${aiDisplayName} 刷新正文/关联产物并按 paper-scoring 标准重评`}
                         >
                           {isScoringThis ? (
                             <Loader2 size={12} className="spin" />

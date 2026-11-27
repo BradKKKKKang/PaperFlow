@@ -10,6 +10,29 @@ from paperflow.models import RawResearchItem
 
 ARXIV_ID_RE = re.compile(r"(?:arxiv\.org/(?:abs|pdf|html)/|arXiv:)\s*(\d{4}\.\d{4,5})(?:v\d+)?", re.I)
 GITHUB_URL_RE = re.compile(r"https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+HF_URL_RE = re.compile(
+    r"https?://huggingface\.co/(?:(?:datasets|spaces)/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+    re.I,
+)
+_HF_NON_ARTIFACT_FIRST_SEGMENTS = frozenset(
+    {
+        "papers",
+        "blog",
+        "docs",
+        "models",
+        "datasets",
+        "spaces",
+        "tasks",
+        "settings",
+        "organizations",
+        "enterprise",
+        "pricing",
+        "login",
+        "join",
+        "chat",
+        "learn",
+    }
+)
 PDF_URL_RE = re.compile(r"https?://[^\s\"'<>]+\.pdf(?:\?[^\s\"'<>]+)?", re.I)
 
 BROWSER_HEADERS = {
@@ -40,6 +63,27 @@ def extract_arxiv_ids(text: str) -> list[str]:
 def extract_github_urls(text: str) -> list[str]:
     urls = [u.rstrip(".,);]") for u in GITHUB_URL_RE.findall(text)]
     return list(dict.fromkeys(urls))
+
+
+def extract_hf_urls(text: str) -> list[str]:
+    """Extract Hugging Face model / dataset / space repository URLs (filtering generic site pages)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in HF_URL_RE.findall(text or ""):
+        clean = raw.rstrip(".,);]\"'")
+        parts = [p for p in clean.split("huggingface.co/", 1)[-1].split("/") if p]
+        if len(parts) < 2:
+            continue
+        if parts[0].lower() in ("datasets", "spaces"):
+            if len(parts) < 3:
+                continue
+        elif parts[0].lower() in _HF_NON_ARTIFACT_FIRST_SEGMENTS:
+            continue
+        key = clean.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(clean)
+    return out
 
 
 def extract_pdf_urls(text: str) -> list[str]:

@@ -84,7 +84,7 @@ profile:
     Hand & Dexterous Manipulation, RSI (Robot Self-Improvement / Real-Sim-Interactive
     / Recursive Self-Improvement), Physics Simulation & Robot RL, Egocentric & Human-to-Robot
     Data, VLA Test-Time Steering & Runtime Adaptation, Robot-Use Agent Harness & Co-Evolution,
-    3DGS Agentic Editing, Object Motion & Mesh Extraction.
+    In-Context Learning (ICL), 3DGS Agentic Editing, Object Motion & Mesh Extraction.
 
     - [core] Robotics & Embodied AI (id=robotics_core): Generalist robot policies,
     humanoid and mobile manipulation, loco-manipulation, whole-body control, and physical
@@ -160,6 +160,16 @@ profile:
     (P2H/H2P) augmenting VLA and WAM controllers. | Aliases: Robot-Use Agent Harness,
     Harness-Policy Co-Evolution, X-Harness, Zero-Weight-Update Robot Self-Improvement,
     Sparse Keypose LLM Agent
+
+    - [emerging] In-Context Learning (ICL) (id=icl): Origins, theoretical foundations,
+    and frontier advances in In-Context Learning (ICL): gradient-free few-shot and
+    many-shot adaptation, induction heads, implicit gradient descent / mesa-optimization,
+    in-context reinforcement learning, and multimodal or embodied ICL. Excludes unrelated
+    ''ICL'' acronyms (ophthalmology implantable collamer lenses, chemical/industrial
+    firms) and superficial prompt-engineering tutorials without mechanistic or algorithmic
+    substance. | Aliases: In-Context Learning, ICL, Many-Shot ICL, Induction Heads,
+    Implicit Gradient Descent, In-Context Reinforcement Learning, Multimodal In-Context
+    Learning, Embodied In-Context Learning
 
     - [adjacent] 3DGS Agentic Editing, Object Motion & Mesh Extraction (id=3dgs):
     3D Gaussian Splatting (3DGS) for agentic scene editing, object-level motion/dynamics,

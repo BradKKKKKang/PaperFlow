@@ -898,50 +898,156 @@ def create_app(
 
     @app.post("/api/items/{item_id}/rescore")
     def rescore_single_item(item_id: str):
+        from paperflow.adapters.blogs import enrich_raw_item_from_linked_artifacts, fetch_article_with_meta
+        from paperflow.dates import parse_and_normalize_date
         from paperflow.models import RawResearchItem
+        from paperflow.storage.lancedb_store import chunk_markdown
 
         item = state.repo.get_item(item_id)
         if not item:
             raise HTTPException(status_code=404, detail="Item not found")
+
+        def _load_cached_md(it) -> str:
+            for cand in (
+                Path(it.parsed_text_path) if it.parsed_text_path else None,
+                Path(it.local_dir) / "parsed.md" if it.local_dir else None,
+            ):
+                if cand and cand.is_file():
+                    try:
+                        return cand.read_text(encoding="utf-8")
+                    except Exception:
+                        pass
+            return ""
+
+        cached_md = _load_cached_md(item)
         raw = RawResearchItem(
             id=item.id,
             source_type=item.source_type,
             source_name=item.source_name,
             title=item.title,
-            authors=item.authors,
+            authors=list(item.authors),
             abstract=item.abstract,
+            raw_content=cached_md,
             published_at=item.published_at,
             canonical_url=item.canonical_url,
             arxiv_id=item.arxiv_id,
             pdf_url=item.pdf_url,
             related_pdf_url=item.related_pdf_url,
-            github_urls=item.github_urls,
-            categories=item.categories,
+            github_urls=list(item.github_urls),
+            categories=list(item.categories),
             upvotes=item.upvotes,
+            extra={
+                "hf_urls": list((item.score_breakdown or {}).get("hf_urls") or []),
+                "enrichment_sources": list((item.score_breakdown or {}).get("enrichment_sources") or []),
+            },
         )
+
+        # Auto-heal truncated blog/project-page extractions & enrich linked arXiv/GitHub artifacts on rescore
+        refreshed_content = False
+        if item.source_type in ("blog", "tech_report") and item.canonical_url:
+            body_too_short = len(cached_md.strip()) < 600
+            missing_arxiv_ctx = bool(raw.arxiv_id) and "## Linked arXiv Paper" not in cached_md
+            missing_gh_ctx = bool(raw.github_urls) and "## Linked GitHub Repository" not in cached_md
+            if body_too_short:
+                try:
+                    art = fetch_article_with_meta(item.canonical_url)
+                    if len(art.markdown.strip()) > len(cached_md.strip()):
+                        raw.raw_content = art.markdown
+                        raw.abstract = art.markdown[:2400]
+                        if art.page_title and (not raw.title or raw.title == item.canonical_url):
+                            raw.title = art.page_title[:180]
+                        if not raw.published_at and art.published_at:
+                            raw.published_at = parse_and_normalize_date(art.published_at)
+                        if not raw.arxiv_id and art.arxiv_ids:
+                            raw.arxiv_id = art.arxiv_ids[0]
+                        if not raw.related_pdf_url and (art.pdf_urls or raw.arxiv_id):
+                            raw.related_pdf_url = (
+                                art.pdf_urls[0] if art.pdf_urls else f"https://arxiv.org/pdf/{raw.arxiv_id}.pdf"
+                            )
+                        raw.github_urls = list(dict.fromkeys(raw.github_urls + art.github_urls))
+                        raw.extra["hf_urls"] = list(dict.fromkeys(list(raw.extra.get("hf_urls") or []) + art.hf_urls))
+                        refreshed_content = True
+                except Exception as exc:
+                    logger.warning("Re-fetching webpage during rescore failed for %s: %s", item.id, exc)
+
+            if refreshed_content or missing_arxiv_ctx or missing_gh_ctx or raw.arxiv_id or raw.github_urls:
+                try:
+                    enriched = enrich_raw_item_from_linked_artifacts(raw)
+                    if (
+                        len(enriched.raw_content) > len(raw.raw_content)
+                        or enriched.authors != raw.authors
+                        or enriched.abstract != raw.abstract
+                        or enriched.published_at != raw.published_at
+                    ):
+                        raw = enriched
+                        refreshed_content = True
+                except Exception as exc:
+                    logger.warning("Linked artifact enrichment during rescore failed for %s: %s", item.id, exc)
+
         ev = state.llm.evaluate_tier1(raw)
         if ev.tldr_zh.startswith("[待配置"):
             raise HTTPException(
                 status_code=503,
                 detail=f"AI 模型（{state.llm.provider_info()['display_name']}）暂时不可用，请检查账号登录或 API Key 配置",
             )
-        updated = state.repo.update_fields(
-            item.id,
-            relevance_score=ev.relevance_score,
-            recommendation=ev.recommendation,
-            tldr_zh=ev.tldr_zh,
-            why_it_matters=ev.why_it_matters,
-            tags=ev.tags,
-            score_breakdown={
-                "tier": ev.tier,
-                "auto_deep_read": ev.auto_deep_read,
-                "confidence": ev.confidence,
-                "sub_scores": ev.sub_scores,
-                "red_flags": ev.red_flags,
-                "evidence_audit": ev.evidence_audit,
-            },
-        )
-        return (updated or item).model_dump()
+
+        score_breakdown = {
+            "tier": ev.tier,
+            "auto_deep_read": ev.auto_deep_read,
+            "confidence": ev.confidence,
+            "one_line_rationale": ev.one_line_rationale,
+            "input_completeness": ev.input_completeness,
+            "cap_applied": ev.cap_applied,
+            "sub_scores": ev.sub_scores,
+            "red_flags": ev.red_flags,
+            "evidence_audit": ev.evidence_audit,
+            "enrichment_sources": raw.extra.get("enrichment_sources", []),
+            "hf_urls": raw.extra.get("hf_urls", []),
+        }
+        update_kwargs: dict = {
+            "relevance_score": ev.relevance_score,
+            "recommendation": ev.recommendation,
+            "tldr_zh": ev.tldr_zh,
+            "why_it_matters": ev.why_it_matters,
+            "tags": ev.tags,
+            "score_breakdown": score_breakdown,
+        }
+        if refreshed_content:
+            update_kwargs.update(
+                {
+                    "authors": raw.authors,
+                    "abstract": raw.abstract,
+                    "published_at": parse_and_normalize_date(raw.published_at) or item.published_at,
+                    "arxiv_id": raw.arxiv_id,
+                    "related_pdf_url": raw.related_pdf_url,
+                    "github_urls": raw.github_urls,
+                    "categories": raw.categories,
+                }
+            )
+
+        updated = state.repo.update_fields(item.id, **update_kwargs) or item
+        if refreshed_content and raw.raw_content:
+            try:
+                folder = state.archive.write_item_bundle(updated, parsed_md=raw.raw_content)
+                parsed_path = str(folder / "parsed.md") if (folder / "parsed.md").exists() else updated.parsed_text_path
+                updated = (
+                    state.repo.update_fields(
+                        item.id,
+                        local_dir=str(folder),
+                        parsed_text_path=parsed_path,
+                    )
+                    or updated
+                )
+                chunks = chunk_markdown(
+                    item_id=updated.id,
+                    title=updated.title,
+                    source_name=updated.source_name,
+                    text=f"{updated.tldr_zh}\n\n{updated.abstract}\n\n{raw.raw_content[:12000]}",
+                )
+                state.vector_store.index_chunks(chunks, rebuild_fts=True)
+            except Exception as exc:
+                logger.warning("Failed to refresh local archive/index during rescore for %s: %s", item.id, exc)
+        return updated.model_dump()
 
     @app.post("/api/items/rescore")
     def rescore_items(body: RescoreRequest):
@@ -952,25 +1058,42 @@ def create_app(
             candidates = [i for i in candidates if i.tldr_zh.startswith("[待配置") or not i.score_breakdown]
         targets = candidates[: max(1, min(body.limit, 60))]
 
-        raw_list = [
-            RawResearchItem(
-                id=item.id,
-                source_type=item.source_type,
-                source_name=item.source_name,
-                title=item.title,
-                authors=item.authors,
-                abstract=item.abstract,
-                published_at=item.published_at,
-                canonical_url=item.canonical_url,
-                arxiv_id=item.arxiv_id,
-                pdf_url=item.pdf_url,
-                related_pdf_url=item.related_pdf_url,
-                github_urls=item.github_urls,
-                categories=item.categories,
-                upvotes=item.upvotes,
+        raw_list = []
+        for item in targets:
+            cached_md = ""
+            for cand in (
+                Path(item.parsed_text_path) if item.parsed_text_path else None,
+                Path(item.local_dir) / "parsed.md" if item.local_dir else None,
+            ):
+                if cand and cand.is_file():
+                    try:
+                        cached_md = cand.read_text(encoding="utf-8")
+                        break
+                    except Exception:
+                        pass
+            raw_list.append(
+                RawResearchItem(
+                    id=item.id,
+                    source_type=item.source_type,
+                    source_name=item.source_name,
+                    title=item.title,
+                    authors=item.authors,
+                    abstract=item.abstract,
+                    raw_content=cached_md,
+                    published_at=item.published_at,
+                    canonical_url=item.canonical_url,
+                    arxiv_id=item.arxiv_id,
+                    pdf_url=item.pdf_url,
+                    related_pdf_url=item.related_pdf_url,
+                    github_urls=item.github_urls,
+                    categories=item.categories,
+                    upvotes=item.upvotes,
+                    extra={
+                        "hf_urls": list((item.score_breakdown or {}).get("hf_urls") or []),
+                        "enrichment_sources": list((item.score_breakdown or {}).get("enrichment_sources") or []),
+                    },
+                )
             )
-            for item in targets
-        ]
         eval_map = state.llm.evaluate_tier1_batch(raw_list, batch_size=8)
 
         updated = 0
@@ -988,9 +1111,14 @@ def create_app(
                         "tier": ev.tier,
                         "auto_deep_read": ev.auto_deep_read,
                         "confidence": ev.confidence,
+                        "one_line_rationale": ev.one_line_rationale,
+                        "input_completeness": ev.input_completeness,
+                        "cap_applied": ev.cap_applied,
                         "sub_scores": ev.sub_scores,
                         "red_flags": ev.red_flags,
                         "evidence_audit": ev.evidence_audit,
+                        "enrichment_sources": list((item.score_breakdown or {}).get("enrichment_sources") or []),
+                        "hf_urls": list((item.score_breakdown or {}).get("hf_urls") or []),
                     },
                 )
                 updated += 1

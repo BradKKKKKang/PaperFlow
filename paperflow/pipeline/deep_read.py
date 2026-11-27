@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 
 from paperflow.adapters.arxiv import fetch_paper_fulltext
-from paperflow.adapters.blogs import fetch_article_markdown
+from paperflow.adapters.blogs import fetch_article_with_meta, fetch_github_readme
 from paperflow.config import Settings
 from paperflow.llm.client import LLMClient
 from paperflow.models import ResearchItem
@@ -43,20 +43,44 @@ class DeepReader:
         pdf_bytes: bytes | None = None
 
         try:
-            # 1. Fetch best available full text + PDF
-            if item.source_type == "paper" or item.arxiv_id or item.pdf_url:
-                parsed_md, pdf_bytes = fetch_paper_fulltext(
+            # 1. Fetch best available full text + PDF (combining blog + linked arXiv + GitHub README)
+            paper_md = ""
+            blog_md = ""
+            gh_md = ""
+            if item.source_type == "paper" or item.arxiv_id or item.pdf_url or item.related_pdf_url:
+                paper_md, pdf_bytes = fetch_paper_fulltext(
                     arxiv_id=item.arxiv_id,
                     pdf_url=item.pdf_url or item.related_pdf_url,
                 )
-            if not parsed_md and item.canonical_url and item.source_type == "blog":
+            if item.canonical_url and item.source_type in ("blog", "tech_report"):
                 try:
-                    blog_md, _, pdfs, _, _ = fetch_article_markdown(item.canonical_url)
-                    parsed_md = blog_md
-                    if not pdf_bytes and (item.related_pdf_url or pdfs):
-                        _, pdf_bytes = fetch_paper_fulltext(pdf_url=item.related_pdf_url or pdfs[0])
+                    art = fetch_article_with_meta(item.canonical_url)
+                    blog_md = art.markdown
+                    if not pdf_bytes and (item.related_pdf_url or art.pdf_urls):
+                        extra_paper_md, pdf_bytes = fetch_paper_fulltext(
+                            arxiv_id=item.arxiv_id or (art.arxiv_ids[0] if art.arxiv_ids else None),
+                            pdf_url=item.related_pdf_url or art.pdf_urls[0],
+                        )
+                        if not paper_md and extra_paper_md:
+                            paper_md = extra_paper_md
                 except Exception as exc:
                     logger.warning("Full blog fetch failed for %s: %s", item.id, exc)
+            if item.github_urls:
+                try:
+                    gh = fetch_github_readme(item.github_urls[0])
+                    if gh and gh.get("readme_excerpt"):
+                        gh_md = f"## Linked GitHub Repository ({gh['repo']})\n\n{gh['readme_excerpt']}"
+                except Exception as exc:
+                    logger.debug("GitHub README fetch skipped during deep read for %s: %s", item.id, exc)
+
+            parts: list[str] = []
+            if blog_md:
+                parts.append(f"# Project Page / Blog Content\n\n{blog_md}")
+            if paper_md:
+                parts.append(f"# Linked Paper Full Text\n\n{paper_md}")
+            if gh_md:
+                parts.append(gh_md)
+            parsed_md = "\n\n---\n\n".join(parts).strip()
 
             # Reuse previously cached parsed text if network fetch returned empty
             if not parsed_md and item.parsed_text_path and Path(item.parsed_text_path).exists():

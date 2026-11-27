@@ -829,11 +829,64 @@ class LLMClient:
 
     # --- High-level PaperFlow tasks ---
 
+    @staticmethod
+    def _build_tier1_context(item: RawResearchItem, *, max_chars: int = 12000) -> tuple[str, str]:
+        """Assemble full-coverage Tier-1 scoring context preserving both opening method & tail results.
+
+        Avoids the classic bug of preferring truncated `item.abstract` over full `item.raw_content`
+        (which cuts off experiment tables, quantitative results, and linked arXiv/GitHub sections).
+        Returns (excerpt_text, input_completeness).
+        """
+        raw_text = (item.raw_content or "").strip()
+        abs_text = (item.abstract or "").strip()
+
+        if raw_text and abs_text:
+            # Prefer full raw_content; prepend abstract if it adds distinct content (e.g. official arXiv abstract)
+            if abs_text[:160].lower() in raw_text.lower():
+                combined = raw_text
+            else:
+                combined = f"## Abstract\n{abs_text}\n\n## Full Page & Linked Artifacts\n{raw_text}"
+        else:
+            combined = raw_text or abs_text
+
+        extra = item.extra or {}
+        enrichment_sources = list(extra.get("enrichment_sources") or [])
+        has_enriched_links = (
+            "arxiv" in enrichment_sources
+            or "github_readme" in enrichment_sources
+            or "## Linked arXiv Paper" in combined
+            or "## Linked GitHub Repository" in combined
+        )
+
+        if len(combined) < 180:
+            completeness = "excerpt_incomplete"
+        elif item.source_type in ("blog", "tech_report"):
+            completeness = "project_page_enriched" if has_enriched_links else "blog_post"
+        elif item.source_type == "social":
+            completeness = "thread_only"
+        elif len(combined) > 4500:
+            completeness = "full_text"
+        else:
+            completeness = "abstract_only"
+
+        if len(combined) <= max_chars:
+            return combined, completeness
+
+        # Head + Tail budget: keep opening (motivation/method) + closing (experiments/tables/linked arXiv & GitHub)
+        head_budget = int(max_chars * 0.55)
+        tail_budget = max_chars - head_budget - 48
+        trimmed = (
+            f"{combined[:head_budget].rstrip()}\n\n"
+            f"[...middle excerpt omitted for length; tail results & linked artifacts preserved below...]\n\n"
+            f"{combined[-tail_budget:].lstrip()}"
+        )
+        return trimmed, completeness
+
     def evaluate_tier1(self, item: RawResearchItem) -> Tier1Evaluation:
         """Calibrated Robotics/AI Tier-1 scoring governed by skills/paper-scoring/SKILL.md."""
         interests, anti = self._get_profile_texts()
         scoring_skill = self._load_scoring_skill_text()
-        excerpt = (item.abstract or item.raw_content)[:4500]
+        excerpt, input_completeness = self._build_tier1_context(item, max_chars=12500)
         src_type_map = {
             "paper": "paper",
             "tech_report": "tech_blog",
@@ -841,13 +894,22 @@ class LLMClient:
             "social": "x_post",
         }
         rubric_source_type = src_type_map.get(item.source_type, "paper")
-        input_completeness = (
-            "abstract_only"
-            if item.source_type == "paper"
-            else ("thread_only" if item.source_type == "social" else "blog_post")
+        extra = item.extra or {}
+        hf_urls = list(extra.get("hf_urls") or [])
+        enrichment_sources = list(extra.get("enrichment_sources") or [])
+        arxiv_ref = (
+            f"https://arxiv.org/abs/{item.arxiv_id} (PDF: {item.pdf_url or item.related_pdf_url or f'https://arxiv.org/pdf/{item.arxiv_id}.pdf'})"
+            if item.arxiv_id
+            else (item.pdf_url or item.related_pdf_url or "None stated")
         )
 
-        prompt = f"""请严格按照系统指令中的 `paper-scoring` Skill 评分标准（含反膨胀分布、Robotics 现实校验与红旗封顶规则）对以下条目评分，并只输出一个合法 JSON 对象。
+        prompt = f"""请严格按照系统指令中的 `paper-scoring` Skill 评分标准（含反膨胀分布、多产物融合核验、Robotics 现实校验、红旗封顶与精炼单段速览要点规范）对以下条目评分，并只输出一个合法 JSON 对象。
+
+关键要求：
+1. 请**通读全部正文及末尾关联的 arXiv 论文摘要、GitHub 仓库说明与 Hugging Face 开源资产**，严禁只读开头引言而遗漏后半段的方法架构、数据规模、真机/仿真定量实验表与基线对比。
+2. `tldr_zh` 必须严格按照 Skill 第 8 节输出**单段连贯、通顺、高信息密度的纯文本简体中文**（2~3 句，约 120~200 字，自然交代痛点、核心方法与关键定量实验结果；**严禁换行分点、严禁使用任何小标题前缀（如「核心问题与方法：」「数据与系统：」「核心实验：」「开源与局限：」）、严禁 Markdown 标记或额外注释**，也严禁空泛套话或中英文半截截断）。
+3. `why_it_matters` 用**严格 1 句简洁简体中文**说明对该研究方向的实际启发与关键局限，不加前缀标签或多余注释。
+4. 若 `input_completeness == "excerpt_incomplete"` 且已存在关联 arXiv/GitHub 链接，请标注 `extraction_incomplete` 而非误判为营销空壳 `vaporware_no_technical_details`。
 
 用户重点关注方向：
 {interests}
@@ -859,11 +921,16 @@ class LLMClient:
 - source_type: {rubric_source_type}
 - input_completeness: {input_completeness}
 - 来源通道: {item.source_name}
+- 原文链接: {item.canonical_url}
 - 标题: {item.title}
+- 作者: {", ".join(item.authors[:12]) or "未披露"}
 - 分类/标签: {", ".join(item.categories) or "无"}
 - 社区热度 (upvotes): {item.upvotes}
-- 代码链接: {", ".join(item.github_urls) or "None stated"}
-- 摘要/正文节选：
+- 关联论文 (arXiv / PDF): {arxiv_ref}
+- 关联代码仓库 (GitHub): {", ".join(item.github_urls) or "None stated"}
+- 关联开源模型/数据集 (Hugging Face): {", ".join(hf_urls[:8]) or "None stated"}
+- 已融合上下文来源: {", ".join(enrichment_sources) or "primary_only"}
+- 正文与关联产物内容：
 {excerpt}
 """
         if self.provider != "heuristic":
@@ -920,37 +987,54 @@ class LLMClient:
 
             entries_payload = []
             for it in batch:
+                ctx, completeness = self._build_tier1_context(it, max_chars=3600)
+                ex = it.extra or {}
                 entries_payload.append(
                     {
                         "id": it.id,
                         "source_type": src_type_map.get(it.source_type, "paper"),
+                        "input_completeness": completeness,
                         "source_name": it.source_name,
+                        "canonical_url": it.canonical_url,
                         "title": it.title,
                         "categories": it.categories[:5],
                         "upvotes": it.upvotes,
+                        "arxiv_id": it.arxiv_id or "",
                         "github_urls": it.github_urls[:2],
-                        "excerpt": (it.abstract or it.raw_content)[:1800],
+                        "hf_urls": list(ex.get("hf_urls") or [])[:4],
+                        "enrichment_sources": list(ex.get("enrichment_sources") or []),
+                        "excerpt": ctx,
                     }
                 )
 
-            prompt = f"""请严格按照系统指令中的 `paper-scoring` Skill 评分标准（6 维 0.5 步长子分、反膨胀分布、Robotics 现实校验与红旗封顶规则）对以下 {len(batch)} 条文献进行横向校准评分。
+            prompt = f"""请严格按照系统指令中的 `paper-scoring` Skill 评分标准（6 维 0.5 步长子分、反膨胀分布、多产物融合核验、Robotics 现实校验、红旗封顶与精炼单段速览要点规范）对以下 {len(batch)} 条文献进行横向校准评分。
 
 要求：
-1. 每条的 `tldr_zh` 必须用**完整、通顺、信息高密度的简体中文**总结（2~3 句，完整交代痛点、核心方法与关键结论/指标，严禁中英文半截截断）。
-2. 每条的 `why_it_matters` 用 1 句简体中文说明对该研究方向的实际启发或局限。
-3. 仅输出一个严格合法的 JSON 对象，结构如下：
+1. 每条的 `tldr_zh` 必须用**单段连贯、通顺、高信息密度的纯文本简体中文**总结（2~3 句，约 120~200 字，自然交代痛点、核心方法与关键定量结果/实证），务必通读全文与末尾定量结果/关联产物；**严禁使用换行分点、任何小标题前缀（如「核心问题与方法：」「核心实验：」等）、Markdown 符号或额外注释**，也严禁半截截断或只写引言。
+2. 每条的 `why_it_matters` 用**严格 1 句简洁简体中文**说明对该研究方向的实际启发与最关键短板，不加前缀标签或多余注释。
+3. 附带内部核验字段 `evidence_audit`（含硬件/仿真、实验规模与 OOD、关键定量指标、开源与关联产物核验）。
+4. 仅输出一个严格合法的 JSON 对象，结构如下：
 {{
   "items": [
     {{
       "id": "与输入完全一致的 id",
+      "input_completeness": "project_page_enriched | blog_post | abstract_only | full_text | thread_only | excerpt_incomplete",
       "final_score": 7.5,
       "tier": "S_BREAKTHROUGH | A_MUST_READ | B_SKIM | C_ARCHIVE",
       "recommendation": "deep_read | skim | archive",
       "auto_deep_read": false,
       "confidence": 0.78,
-      "tldr_zh": "完整简体中文速览（2~3句）",
-      "why_it_matters": "一句简体中文价值与局限点评",
+      "one_line_rationale": "Single crisp sentence explaining score, key strength, and primary limitation.",
+      "tldr_zh": "完整简体中文单段速览（2~3句纯文本，无小标题、无分点换行、无多余注释）",
+      "why_it_matters": "1句简洁简体中文价值与局限点评",
       "tags": ["VLA", "Sim2Real"],
+      "evidence_audit": {{
+        "hardware_or_sim": "...",
+        "eval_scale_and_ood": "...",
+        "artifacts_available": "...",
+        "key_quant_claim": "...",
+        "linked_artifacts": "..."
+      }},
       "sub_scores": {{
         "topic_fit": {{"score": 8.5, "justification": "简短英文或中文理由"}},
         "novelty": {{"score": 7.5, "justification": "..."}},
@@ -959,6 +1043,7 @@ class LLMClient:
         "impact_generalization": {{"score": 7.5, "justification": "..."}},
         "technical_depth_clarity": {{"score": 7.5, "justification": "..."}}
       }},
+      "cap_applied": {{"triggered": false, "cap_value": null, "reason": null}},
       "red_flags": []
     }}
   ]
@@ -1039,7 +1124,8 @@ class LLMClient:
                 rec = "archive"
 
         tldr_zh = str(data.get("tldr_zh") or "").strip()
-        why = str(data.get("why_it_matters") or data.get("one_line_rationale") or "").strip()
+        one_line_rationale = str(data.get("one_line_rationale") or "").strip()
+        why = str(data.get("why_it_matters") or one_line_rationale or "").strip()
         tags = [str(t) for t in (data.get("tags") or []) if str(t).strip()][:6]
         auto_deep = bool(data.get("auto_deep_read", score >= 7.5))
 
@@ -1048,12 +1134,15 @@ class LLMClient:
             recommendation=rec,
             tldr_zh=tldr_zh,
             why_it_matters=why,
+            one_line_rationale=one_line_rationale,
             tags=tags,
             tier=tier,
             auto_deep_read=auto_deep,
             sub_scores=data.get("sub_scores") if isinstance(data.get("sub_scores"), dict) else {},
             red_flags=data.get("red_flags") if isinstance(data.get("red_flags"), list) else [],
             evidence_audit=data.get("evidence_audit") if isinstance(data.get("evidence_audit"), dict) else {},
+            cap_applied=data.get("cap_applied") if isinstance(data.get("cap_applied"), dict) else {},
+            input_completeness=str(data.get("input_completeness") or "").strip(),
             confidence=float(data.get("confidence", 0.7)),
         )
 

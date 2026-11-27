@@ -5,9 +5,14 @@ export interface ScoreBreakdown {
   tier?: string;
   auto_deep_read?: boolean;
   confidence?: number;
+  one_line_rationale?: string;
+  input_completeness?: string;
+  cap_applied?: { triggered?: boolean; cap_value?: number | null; reason?: string | null };
   sub_scores?: Record<string, { score: number; justification?: string }>;
   red_flags?: Array<{ code: string; severity: string; note?: string }>;
   evidence_audit?: Record<string, string>;
+  enrichment_sources?: string[];
+  hf_urls?: string[];
 }
 
 export interface ResearchItem {

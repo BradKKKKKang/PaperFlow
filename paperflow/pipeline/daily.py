@@ -11,7 +11,11 @@ from paperflow.adapters.base import (
     make_blog_item_id,
     normalize_arxiv_id,
 )
-from paperflow.adapters.blogs import BlogsAdapter, fetch_article_with_meta
+from paperflow.adapters.blogs import (
+    BlogsAdapter,
+    enrich_raw_item_from_linked_artifacts,
+    fetch_article_with_meta,
+)
 from paperflow.adapters.huggingface import HuggingFaceAdapter
 from paperflow.config import BlogFeedConfig, Settings
 from paperflow.dates import parse_and_normalize_date
@@ -258,6 +262,17 @@ class DailyPipeline:
         else:
             new_raws = unseen_raws[:max_new_items] if max_new_items is not None else unseen_raws
 
+        # Enrich accepted blogs/project pages with linked arXiv abstract & GitHub README before scoring
+        enriched_new_raws: list[RawResearchItem] = []
+        for raw in new_raws:
+            if raw.source_type in ("blog", "tech_report") and (raw.arxiv_id or raw.github_urls):
+                try:
+                    raw = enrich_raw_item_from_linked_artifacts(raw)
+                except Exception as exc:
+                    logger.debug("Linked artifact enrichment skipped for %s: %s", raw.id, exc)
+            enriched_new_raws.append(raw)
+        new_raws = enriched_new_raws
+
         eval_map = self.llm.evaluate_tier1_batch(new_raws, batch_size=8)
 
         for raw in new_raws:
@@ -266,9 +281,14 @@ class DailyPipeline:
                 "tier": eval_res.tier,
                 "auto_deep_read": eval_res.auto_deep_read,
                 "confidence": eval_res.confidence,
+                "one_line_rationale": eval_res.one_line_rationale,
+                "input_completeness": eval_res.input_completeness,
+                "cap_applied": eval_res.cap_applied,
                 "sub_scores": eval_res.sub_scores,
                 "red_flags": eval_res.red_flags,
                 "evidence_audit": eval_res.evidence_audit,
+                "enrichment_sources": raw.extra.get("enrichment_sources", []),
+                "hf_urls": raw.extra.get("hf_urls", []),
             }
             persisted = ResearchItem(
                 id=raw.id,
@@ -445,14 +465,16 @@ class DailyPipeline:
                 source_type="blog",
                 source_name="manual_blog",
                 title=first_line[:180],
-                abstract=md[:1500],
+                abstract=md[:2400],
                 raw_content=md,
                 published_at=art.published_at,
                 canonical_url=url,
                 arxiv_id=arxiv_ids[0] if arxiv_ids else None,
                 related_pdf_url=pdfs[0] if pdfs else (f"https://arxiv.org/pdf/{arxiv_ids[0]}.pdf" if arxiv_ids else None),
                 github_urls=github_urls,
+                extra={"hf_urls": art.hf_urls} if art.hf_urls else {},
             )
+            raw = enrich_raw_item_from_linked_artifacts(raw)
 
         eval_res = self.llm.evaluate_tier1(raw)
         item = ResearchItem(
@@ -478,13 +500,20 @@ class DailyPipeline:
                 "tier": eval_res.tier,
                 "auto_deep_read": eval_res.auto_deep_read,
                 "confidence": eval_res.confidence,
+                "one_line_rationale": eval_res.one_line_rationale,
+                "input_completeness": eval_res.input_completeness,
+                "cap_applied": eval_res.cap_applied,
                 "sub_scores": eval_res.sub_scores,
                 "red_flags": eval_res.red_flags,
                 "evidence_audit": eval_res.evidence_audit,
+                "enrichment_sources": raw.extra.get("enrichment_sources", []),
+                "hf_urls": raw.extra.get("hf_urls", []),
             },
         )
         folder = self.archive.write_item_bundle(item, parsed_md=raw.raw_content or None)
         item.local_dir = str(folder)
+        if (folder / "parsed.md").exists():
+            item.parsed_text_path = str(folder / "parsed.md")
         self.repo.upsert_item(item)
 
         chunks = chunk_markdown(
